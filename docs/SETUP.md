@@ -85,37 +85,71 @@ private. The new system needs no `.pem` at all.
    `agrocast-central` (from `central/iam-policy.json`), security group `agrocast-edge`
    (no SSH port), images `agrocast-edge-live` / `agrocast-edge-ai`, launch templates
    with the same names. Running it again only fills in what's missing.
-4. If the website machine is an EC2 instance, give it central's role (find its id in the
-   EC2 console):
+4. Give central its AWS access. Your website machine (13.203.148.195) is **not** in this AWS
+   account, so central gets a limited IAM user instead of a role:
 
    ```powershell
-   .venv\Scripts\python central\deploy\aws_setup.py --apply --attach-central-to i-0123456789abcdef0
+   .venv\Scripts\python central\deploy\aws_setup.py --apply --central user
    ```
 
-   If it is not EC2 (e.g. Lightsail, which can't take roles): create an IAM user with only
-   the `agrocast-central` policy, make an access key for it, and on the website machine put
-   it in `/etc/agrocast-central/aws.env` (owner root, mode 600) as two lines,
-   `AWS_ACCESS_KEY_ID=...` and `AWS_SECRET_ACCESS_KEY=...`. Never in the code or the repo.
+   Then in the IAM console: **Users → agrocast-central-user → Security credentials →
+   Create access key → "Application running outside AWS"**. Keep the page open for
+   step B4. This user can only do what `central/iam-policy.json` allows (see/start/stop/
+   create Agrocast-tagged servers, run commands on them, read Agrocast's keys); it can't
+   delete anything or touch your other servers.
 
 Prefer clicking? Everything the script does is listed in its header
 (`central/deploy/aws_setup.py`), and `edge/boot/build-image.sh` is what runs on the image.
 
-### B. Central on the website machine (about 10 minutes)
+### B. Central on the website machine (about 15 minutes)
 
-1. On this PC, in the repo folder: `git archive -o agrocast.tar.gz HEAD`
-2. Copy `agrocast.tar.gz` to the website machine (13.203.148.195) with WinSCP or scp,
-   then on that machine:
+The website machine is reached with the key file **`Agrocast.pem`** (the original
+scripts used it; it's probably in `D:\Live Stream` on the work PC). Below,
+`C:\keys\Agrocast.pem` stands for wherever you keep it.
+
+1. On this PC, in the repo folder:
+
+   ```powershell
+   git archive -o agrocast.tar.gz HEAD
+   ```
+
+2. Copy it to the website machine:
+
+   ```powershell
+   scp -i C:\keys\Agrocast.pem agrocast.tar.gz ubuntu@13.203.148.195:/tmp/
+   ```
+
+3. Log in to it and install:
+
+   ```powershell
+   ssh -i C:\keys\Agrocast.pem ubuntu@13.203.148.195
+   ```
 
    ```bash
-   mkdir -p /tmp/agrocast && tar -xzf agrocast.tar.gz -C /tmp/agrocast
+   mkdir -p /tmp/agrocast && tar -xzf /tmp/agrocast.tar.gz -C /tmp/agrocast
    sudo bash /tmp/agrocast/central/deploy/install_central.sh
    ```
 
-   It installs central as a service on `127.0.0.1:8000`, checks that it answers, and
-   prints the next two commands: create your admin login, and the lines to add to the
-   website's Apache (`central/deploy/apache-agrocast.conf`) or nginx
-   (`central/deploy/nginx-agrocast.conf`) HTTPS settings.
-3. Open `https://livestreamxk.com/admin/` and sign in.
+4. Give it the AWS key from step A4 (type the two values yourself; they never go in
+   the repo or the chat):
+
+   ```bash
+   sudo nano /etc/agrocast-central/aws.env
+   ```
+
+   write two lines, `AWS_ACCESS_KEY_ID=...` and `AWS_SECRET_ACCESS_KEY=...`, save, then:
+
+   ```bash
+   sudo chmod 600 /etc/agrocast-central/aws.env && sudo systemctl restart agrocast-central
+   ```
+
+5. Do the two things the installer printed: create your admin login, and add the lines
+   from `central/deploy/apache-agrocast.conf` to the site's Apache HTTPS settings
+   (`apachectl configtest` before `systemctl reload apache2`, so a typo can't take the
+   site down).
+6. Open `https://livestreamxk.com/portal/`. It's the one sign-in page for everyone:
+   a client's ID + password opens their panel; your admin username + password opens the
+   control room, where **Open client panel** shows any client exactly as they see it.
 
 To update central later: the same three commands with a new `agrocast.tar.gz`. The
 database, clients and keys are kept.

@@ -59,6 +59,17 @@ def test_apply_creates_roles_policy_and_firewall_then_is_idempotent(session):
     assert "creating" not in again and "ok  role agrocast-edge-role" in again and "ok  agrocast-edge" in again
 
 
+def test_central_as_a_limited_user_without_a_key(session):
+    lines = []
+    aws_setup.Setup(session, True, say=lines.append, sleep=lambda s: None, central="user").run()
+    iam = session.client("iam")
+    pols = iam.list_attached_user_policies(UserName="agrocast-central-user")["AttachedPolicies"]
+    assert [p["PolicyName"] for p in pols] == ["agrocast-central"]
+    assert iam.list_access_keys(UserName="agrocast-central-user")["AccessKeyMetadata"] == []   # you make the key
+    assert not [r for r in iam.list_roles()["Roles"] if r["RoleName"] == "agrocast-central"]
+    assert any("NEXT:" in l for l in lines)
+
+
 def test_launch_templates_follow_the_newest_image(session):
     run(session, apply=True)
     ec2 = session.client("ec2")

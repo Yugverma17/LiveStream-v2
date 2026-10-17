@@ -4,13 +4,18 @@
     python central/deploy/aws_setup.py --apply      # creates what's missing (safe to run again)
     python central/deploy/aws_setup.py --apply --images      # also builds the two server images (~30 min)
     python central/deploy/aws_setup.py --apply --attach-central-to i-0abc...   # give the website machine its role
+    python central/deploy/aws_setup.py --apply --central user  # website machine outside this AWS account:
+                                                                # a limited IAM user instead (you make its key)
 
 Needs AWS credentials with admin rights on THIS computer (run `aws configure` yourself, or
 set AWS_PROFILE). It never deletes anything. Everything it makes is named agrocast-*.
 
 Creates, in ap-south-1:
   1. IAM role + instance profile  agrocast-edge-role     (client servers: SSM agent only)
-  2. IAM policy, role + profile   agrocast-central       (the website machine: central/iam-policy.json)
+  2. IAM policy agrocast-central (central/iam-policy.json), given to central either as
+       a role + profile  agrocast-central        (website machine in this account), or
+       an IAM user       agrocast-central-user   (--central user: machine elsewhere; no key is made,
+                                                  you create it in the console and put it on that machine)
   3. Security group               agrocast-edge          (1935, 5000, 8889 tcp; 8189 udp; no SSH)
   4. Server images (--images)     agrocast-edge-live, agrocast-edge-ai: a temporary instance is
                                   started, edge/boot/build-image.sh is run on it through SSM, an
@@ -36,6 +41,7 @@ BOOT = os.path.join(REPO, "edge", "boot")
 
 EDGE_ROLE = "agrocast-edge-role"
 CENTRAL = "agrocast-central"
+CENTRAL_USER = "agrocast-central-user"
 SG_NAME = "agrocast-edge"
 PORTS = [("tcp", 1935, "OBS video in (RTMP)"), ("tcp", 5000, "control API"),
          ("tcp", 8889, "video signalling (WebRTC)"), ("udp", 8189, "video (WebRTC)")]
@@ -52,7 +58,8 @@ EC2_TRUST = {"Version": "2012-10-17", "Statement": [
 
 
 class Setup:
-    def __init__(self, session, apply, say=print, sleep=time.sleep):
+    def __init__(self, session, apply, say=print, sleep=time.sleep, central="role"):
+        self.central = central
         self.iam = session.client("iam")
         self.ec2 = session.client("ec2")
         self.ssm = session.client("ssm")
@@ -93,7 +100,24 @@ class Setup:
             if self._do(f"policy {CENTRAL} (from central/iam-policy.json)"):
                 with open(os.path.join(REPO, "central", "iam-policy.json"), encoding="utf-8") as f:
                     self.iam.create_policy(PolicyName=CENTRAL, PolicyDocument=f.read(), Description="Agrocast central")
-        self._role(CENTRAL, [arn])
+        if self.central == "role":
+            self._role(CENTRAL, [arn])
+        else:
+            self._central_user(arn)
+
+    def _central_user(self, policy_arn):
+        try:
+            self.iam.get_user(UserName=CENTRAL_USER)
+            self.say(f"  ok  user {CENTRAL_USER}")
+        except ClientError:
+            if not self._do(f"user {CENTRAL_USER} with only the {CENTRAL} policy (no console login, no key yet)"):
+                return
+            self.iam.create_user(UserName=CENTRAL_USER, Tags=[{"Key": "agrocast-managed", "Value": "true"}])
+        self.iam.attach_user_policy(UserName=CENTRAL_USER, PolicyArn=policy_arn)
+        keys = self.iam.list_access_keys(UserName=CENTRAL_USER)["AccessKeyMetadata"]
+        if not keys:
+            self.say(f"  NEXT: in the IAM console open {CENTRAL_USER} > Security credentials > Create access key"
+                     " (\"Application running outside AWS\") and put it on the website machine (docs/SETUP.md)")
 
     def attach_central(self, instance_id):
         self.say(f"Website machine {instance_id}")
@@ -263,12 +287,14 @@ def main(argv=None):
     p.add_argument("--apply", action="store_true", help="make the changes (default: only show them)")
     p.add_argument("--images", action="store_true", help="also build the server images (~30 min, small cost)")
     p.add_argument("--attach-central-to", metavar="INSTANCE_ID", help="give this EC2 instance (website) central's role")
+    p.add_argument("--central", choices=["role", "user"], default="role",
+                   help="how central gets AWS access: role (website machine in this account) or user (elsewhere)")
     p.add_argument("--region", default="ap-south-1")
     p.add_argument("--profile", default=None)
     a = p.parse_args(argv)
     session = boto3.Session(profile_name=a.profile, region_name=a.region)
     try:
-        Setup(session, a.apply).run(images=a.images, attach=a.attach_central_to)
+        Setup(session, a.apply, central=a.central).run(images=a.images, attach=a.attach_central_to)
     except ClientError as e:
         raise SystemExit(f"AWS refused: {e}")
     return 0

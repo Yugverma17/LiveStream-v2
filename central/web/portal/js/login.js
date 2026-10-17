@@ -2,7 +2,7 @@
 document.getElementById('password').addEventListener('keydown',e=>{if(e.key==='Enter')doLogin();});
 function togglePwd(){const i=document.getElementById('password');i.type=i.type==='password'?'text':'password';}
 async function doLogin(){
-  const client=document.getElementById('client-id').value.trim().toLowerCase();
+  const client=document.getElementById('client-id').value.trim();
   const pw=document.getElementById('password').value;
   try{
     enterApp(await portalLogin(client,pw));

@@ -266,6 +266,7 @@ function renderClientBlocks() {
       ${c.servers.length ? `<button class="btn primary small" onclick="deployClient('${cid}')">Deploy this client's code to its servers</button>`
                          : `<button class="btn primary small" onclick="provision('${cid}')">Create server(s)</button>`}
       <button class="btn small" onclick="openAddServer('${cid}')">+ Server</button>
+      <button class="btn small" onclick="openClientPanel('${cid}')" title="See exactly what this client sees">Open client panel ↗</button>
       <button class="btn small" onclick="openDevice('${cid}')">+ Remote / OBS laptop</button>
       <button class="btn small" onclick="openCamera('${cid}')">+ Camera</button>
       <button class="btn small" onclick="openPortalPassword('${cid}')">Portal password</button>
@@ -405,6 +406,14 @@ async function useShared(cid) {
   await act(() => api(`/clients/${enc(cid)}/code/${CODE.component}/use`, 'POST', {version: null}), 'Now using the shared version');
   openCode(CODE.component);
 }
+async function openClientPanel(cid) {
+  const tab = window.open('about:blank', '_blank');            // opened now, so pop-up blockers allow it
+  try {
+    const r = await api(`/clients/${enc(cid)}/view-as`, 'POST');
+    if (tab) tab.location = r.go; else location.href = r.go;
+  } catch (e) { if (tab) tab.close(); toast(e.message, true); }
+}
+
 function deployClient(cid) {
   if (confirm(`Deploy ${PAGE.name}'s code to all of its running servers?`))
     act(() => api(`/clients/${enc(cid)}/deploy`, 'POST'), 'Deploy started. Follow it under Jobs.');

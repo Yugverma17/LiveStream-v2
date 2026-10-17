@@ -123,3 +123,29 @@ def test_pages_are_served_and_hold_no_secret_or_old_proxy(central):
     assert admin.status_code == 200 and "Control Room" in admin.text
     assert central.http.get("/admin/admin.js").status_code == 200
     assert central.http.get("/", follow_redirects=False).headers["location"] == "/portal/"
+
+
+def test_one_sign_in_box_for_clients_and_admins(central):
+    central.setup_client()
+    central.http.cookies.clear()
+    login = lambda i, p: central.http.post("/api/login", json={"id": i, "password": p}, headers=H)
+    r = login("acme", "acme-portal-pw")
+    assert r.json() == {"go": "/portal/", "role": "client", "client": "acme"}
+    assert central.http.get("/api/portal/session").json()["client"] == "acme"
+    assert central.http.get("/admin/api/overview").status_code == 401          # a client is not an admin
+    central.http.cookies.clear()
+    r = login("yug", "correct horse battery")
+    assert r.json()["go"] == "/admin/" and central.http.get("/admin/api/overview").status_code == 200
+    assert login("acme", "wrong").status_code == 401 and login("nobody", "x").status_code == 401
+    assert central.http.post("/api/login", json={"id": "acme", "password": "acme-portal-pw"}).status_code == 403
+
+
+def test_admin_opens_a_clients_panel(central):
+    central.setup_client()
+    central.setup_client(client="other", camera="cam_x", stream="x")
+    r = central.post("/admin/api/clients/other/view-as")
+    assert r.json() == {"go": "/portal/"}
+    assert central.http.get("/api/portal/session").json()["client"] == "other"
+    assert central.registry.audit()[0]["action"] == "open_client_panel"
+    central.http.cookies.clear()
+    assert central.post("/admin/api/clients/other/view-as").status_code == 401  # admins only

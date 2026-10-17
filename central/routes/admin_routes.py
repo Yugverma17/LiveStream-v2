@@ -170,6 +170,17 @@ def build(registry, fleet, secrets, status, releases, edge_releases, ops, signer
         registry.log(user, "set_portal_password", client_id)
         return {"status": "ok"}
 
+    @r.post("/clients/{client_id}/view-as")
+    def view_as(client_id: str, response: Response, user=Depends(admin)):
+        """Open this client's own panel, exactly as they see it (logged)."""
+        from . import portal_routes
+        client_or_404(client_id)
+        response.set_cookie(portal_routes.COOKIE, signer.issue("portal", client_id, portal_routes.SESSION_S),
+                            max_age=portal_routes.SESSION_S, httponly=True, secure=settings.cookie_secure,
+                            samesite="lax", path="/api/portal")
+        registry.log(user, "open_client_panel", client_id)
+        return {"go": "/portal/"}
+
     @r.get("/clients/{client_id}/api-key")
     def reveal_api_key(client_id: str, user=Depends(admin)):
         client_or_404(client_id)

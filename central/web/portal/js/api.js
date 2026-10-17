@@ -44,11 +44,15 @@ function whepUrl(cam, streamPath) {
   return `/api/portal/video/${sid}/${encodeURIComponent(streamPath)}/whep`;
 }
 
-async function portalLogin(client, password) {
-  const r = await fetch('/api/portal/login', {method: 'POST', headers: {'Content-Type': 'application/json'},
-                                              body: JSON.stringify({client, password})});
+// One sign-in for everyone: a client lands on their panel, an admin on the control room.
+async function portalLogin(id, password) {
+  const r = await fetch('/api/login', {method: 'POST', credentials: 'same-origin',
+                                       headers: {'Content-Type': 'application/json', 'X-Requested-With': 'agrocast'},
+                                       body: JSON.stringify({id, password})});
   if (r.status === 429) throw new Error('Too many attempts. Wait a few minutes.');
-  if (!r.ok) throw new Error('Wrong client ID or password.');
+  if (!r.ok) throw new Error('Wrong ID or password.');
+  const res = await r.json();
+  if (res.go === '/admin/') { location.href = '/admin/'; return null; }
   return portalSession();
 }
 
