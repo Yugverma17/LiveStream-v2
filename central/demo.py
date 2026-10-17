@@ -104,7 +104,10 @@ def main():
 
     class OneKeyForAll(EdgeHttp):
         def status(self, ip, api_key, timeout=2.0):
-            return super().status(ip, demo_key(), timeout)
+            st = super().status(ip, demo_key(), timeout)
+            if st is not None:
+                st["public_ip"] = ip            # simulated: a real server reports what it wrote at boot
+            return st
 
         def forward(self, method, ip, port_, path, query, body, content_type, api_key, timeout):
             return super().forward(method, ip, port_, path, query, body, content_type, demo_key(), timeout)

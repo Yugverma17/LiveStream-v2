@@ -69,6 +69,10 @@ class StatusService:
             st = self.edge.status(ip, key)
             result = {"reachable": st is not None, **({"version": st.get("version"),
                                                        "mediamtx_reachable": st.get("mediamtx_reachable"),
+                                                       "public_ip": st.get("public_ip"),
+                                                       # True when the server's video config uses its
+                                                       # current AWS IP (re-synced at every boot)
+                                                       "ip_synced": st.get("public_ip") == ip if st.get("public_ip") else None,
                                                        "cameras": st.get("cameras", [])} if st else {})}
         with self._lock:
             self._probes[server_id] = (ip, now, result)

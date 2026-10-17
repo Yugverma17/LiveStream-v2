@@ -28,8 +28,10 @@ def installed_version():
 
 
 class UpdateWatcher:
-    def __init__(self, central_url, current=None, http=None):
-        self.url = f"{central_url}/api/agent/manifest" if central_url else None
+    def __init__(self, central_url, current=None, http=None, client=None):
+        # ask for THIS client's version, the same one start-agent.sh installs
+        query = f"?client={client}" if client else ""
+        self.url = f"{central_url}/api/agent/manifest{query}" if central_url else None
         self.current = current or installed_version()
         self.http = http or requests
         self.update_available = threading.Event()

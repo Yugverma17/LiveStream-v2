@@ -1,8 +1,13 @@
-// Agrocast Control Room. Everything here is a call to /admin/api (see central/routes/admin_routes.py).
+// Agrocast Control Room. Every action is a call to /admin/api (central/routes/admin_routes.py).
+//   #            dashboard: every client at a glance
+//   #client/<id> one client: its servers (with live IP and IP sync), cameras, devices,
+//                its own code (view, edit, save, deploy), its jobs and activity
 'use strict';
 
 const API = '/admin/api';
-let OVERVIEW = null;
+const SERVER_TYPES = ['t3.medium', 't3.large', 't3.xlarge', 'g4dn.xlarge', 'g4dn.2xlarge', 'g4dn.4xlarge'];
+let OVERVIEW = null;     // dashboard data
+let PAGE = null;         // the open client's data
 let refreshTimer = null;
 
 // ------------------------------------------------------------------ helpers
@@ -16,8 +21,8 @@ const ago = ts => {
   if (s < 129600) return `${Math.round(s / 3600)} h ago`;
   return new Date(ts * 1000).toLocaleDateString();
 };
-
 const when = ts => ts ? new Date(ts * 1000).toLocaleString() : 'never';
+const enc = encodeURIComponent;
 
 async function api(path, method = 'GET', body) {
   const opts = {method, credentials: 'same-origin', headers: {'X-Requested-With': 'agrocast'}};
@@ -39,12 +44,18 @@ function toast(msg, bad) {
   t.className = 'toast' + (bad ? ' bad' : '');
   t.hidden = false;
   clearTimeout(toast._t);
-  toast._t = setTimeout(() => { t.hidden = true; }, bad ? 6000 : 3000);
+  toast._t = setTimeout(() => { t.hidden = true; }, bad ? 7000 : 3000);
 }
 
 async function act(fn, okMsg) {
   try { const r = await fn(); if (okMsg) toast(okMsg); refresh(); return r; }
   catch (e) { toast(e.message, true); return null; }
+}
+
+// redraw a block only when its content changed, so a refresh never flickers or eats a click
+function setHtml(id, html) {
+  const el = $(id);
+  if (el && el._html !== html) { el.innerHTML = html; el._html = html; }
 }
 
 function openModal(title, html) {
@@ -84,12 +95,32 @@ async function start() {
   try { const me = await api('/me'); $('me').textContent = me.user; } catch (e) { return showLogin(); }
   $('login').hidden = true;
   $('app').hidden = false;
-  await refresh();
+  route();
   clearInterval(refreshTimer);
   refreshTimer = setInterval(refresh, 5000);
 }
 
-// ------------------------------------------------------------------ overview
+// ------------------------------------------------------------------ routing
+function currentClient() {
+  const m = location.hash.match(/^#client\/([a-z0-9-]+)$/);
+  return m ? m[1] : null;
+}
+window.addEventListener('hashchange', route);
+function route() {
+  CODE.client = null;
+  $('view').innerHTML = '';
+  $('view')._html = null;
+  if (currentClient()) {
+    $('view').innerHTML = `<a href="#" class="back">← All clients</a><div id="client-page">Loading…</div>`;
+  } else {
+    $('view').innerHTML = `<div class="row-between"><h2>Clients</h2>
+      <div><button class="btn" onclick="deployAll()">Deploy to all running servers</button>
+      <button class="btn primary" onclick="openNewClient()">+ New client</button></div></div>
+      <div id="clients"><div class="dim">Loading…</div></div>`;
+  }
+  refresh();
+}
+
 async function refresh() {
   try {
     OVERVIEW = await api('/overview');
@@ -99,14 +130,30 @@ async function refresh() {
   pill.className = 'pill ' + (OVERVIEW.aws_reachable ? 'ok' : 'bad');
   $('rel-edge').textContent = OVERVIEW.releases.edge || 'none yet';
   $('rel-agent').textContent = OVERVIEW.releases.gimbal_agent || 'none yet';
-  renderClients();
-  renderJobs(OVERVIEW.jobs);
-  try { renderAudit((await api('/audit?limit=25')).entries); } catch (e) {}
+  const cid = currentClient();
+  if (cid) {
+    try { PAGE = (await api(`/clients/${enc(cid)}`)).client; } catch (e) { setHtml('client-page', `<div class="err">${esc(e.message)}</div>`); return; }
+    renderClientPage();
+    renderJobs(PAGE.jobs);
+    renderAudit(PAGE.audit);
+  } else {
+    renderDashboard();
+    renderJobs(OVERVIEW.jobs);
+    try { renderAudit((await api('/audit?limit=25')).entries); } catch (e) {}
+  }
 }
 
+// ------------------------------------------------------------------ shared bits
 function light(label, value) {
   const cls = value === true ? 'on' : value === false ? 'off' : 'na';
   return `<span class="light"><span class="dot ${cls}"></span>${esc(label)}</span>`;
+}
+
+function ipSync(s) {
+  if (s.state !== 'running' || !s.edge || !s.edge.reachable) return '<span class="dim">-</span>';
+  if (s.edge.ip_synced === true) return `<span class="ok" title="The server configured its video with ${esc(s.edge.public_ip)} at boot">✓ synced</span>`;
+  if (s.edge.ip_synced === false) return `<span class="warn" title="The server still uses ${esc(s.edge.public_ip)}">not yet (restart it)</span>`;
+  return '<span class="dim">not reported</span>';
 }
 
 function edgeLights(s) {
@@ -121,16 +168,53 @@ function edgeLights(s) {
   return `<div class="lights">${cams.join('') || '<span class="dim">no cameras on the server</span>'}</div>`;
 }
 
+function problems(c) {
+  const p = [];
+  if (!c.servers.length) p.push('no server yet');
+  if (!c.has_portal_password) p.push('no portal password');
+  c.servers.forEach(s => {
+    if (s.state === 'running' && s.edge && s.edge.reachable === false) p.push(`${s.instance_id}: API not answering`);
+    if (s.state === 'running' && s.edge && s.edge.ip_synced === false) p.push(`${s.instance_id}: IP not synced`);
+    if (s.state === 'running' && s.deployed_version && c.edge_in_use && s.deployed_version !== c.edge_in_use) p.push(`${s.instance_id}: code not deployed`);
+  });
+  return p;
+}
+
+// ------------------------------------------------------------------ dashboard
+function renderDashboard() {
+  const clients = OVERVIEW.clients;
+  if (!clients.length) {
+    setHtml('clients', '<div class="card dim">No clients yet. Press <b>+ New client</b>.</div>');
+    return;
+  }
+  setHtml('clients', `<div class="grid">${clients.map(c => {
+    const running = c.servers.filter(s => s.state === 'running').length;
+    const ips = c.servers.filter(s => s.ip).map(s => esc(s.ip)).join(', ');
+    const p = problems(c);
+    return `<div class="card client-card" onclick="location.hash='client/${esc(c.id)}'">
+      <div class="row-between"><span class="name">${esc(c.name)}</span><span class="dim">${esc(c.id)}</span></div>
+      <div><span class="tag ${esc(c.plan)}">${c.plan === 'ai' ? 'AI + auto-follow' : 'Live + camera control'}</span>
+        <span class="tag">${c.camera_count} camera${c.camera_count > 1 ? 's' : ''}</span>
+        ${c.edge_version ? '<span class="tag" title="This client runs its own edited code">own code</span>' : ''}</div>
+      <div class="small">${c.servers.length ? `<span class="${running ? 'ok' : 'dim'}">${running}/${c.servers.length} server${c.servers.length > 1 ? 's' : ''} running</span>` : '<span class="dim">no server</span>'}
+        ${ips ? ` · <span>${ips}</span>` : ''}</div>
+      ${p.length ? `<div class="warn">${p.map(esc).join('<br>')}</div>` : '<div class="ok small">all good</div>'}
+    </div>`;
+  }).join('')}</div>`);
+}
+
+// ------------------------------------------------------------------ one client's page
 function serverRow(c, s) {
-  const current = OVERVIEW.releases.edge;
+  const inUse = c.code.edge && c.code.edge.version;
   const ver = s.deployed_version
-    ? `<span class="${s.deployed_version !== current ? 'outdated' : ''}" title="deployed ${esc(when(s.deployed_at))}">${esc(s.deployed_version)}${s.deployed_version !== current ? ' (old)' : ''}</span>`
+    ? `<span class="${s.deployed_version !== inUse ? 'warn' : ''}" title="deployed ${esc(when(s.deployed_at))}">${esc(s.deployed_version)}${s.deployed_version !== inUse ? ' (not the latest for this client)' : ''}</span>`
     : '<span class="dim">not deployed</span>';
   const running = s.state === 'running', stopped = s.state === 'stopped';
   return `<tr>
     <td><div>${esc(s.instance_id)}</div><div class="dim small">${esc(s.instance_type || '')} · ${esc(s.role)}</div></td>
     <td><span class="state ${esc(s.state)}">${esc(s.state)}</span>${s.stale ? '<div class="stale">last known</div>' : ''}</td>
     <td>${s.ip ? `${esc(s.ip)} <button class="btn small ghost" onclick="copy('${esc(s.ip)}')">copy</button>` : '<span class="dim">-</span>'}</td>
+    <td>${ipSync(s)}</td>
     <td>${ver}</td>
     <td>${edgeLights(s)}</td>
     <td><div class="actions" style="margin:0">
@@ -142,52 +226,191 @@ function serverRow(c, s) {
   </tr>`;
 }
 
-// redraw a block only when its content changed, so a refresh never flickers or eats a click
-function setHtml(id, html) {
-  const el = $(id);
-  if (el._html !== html) { el.innerHTML = html; el._html = html; }
+// The page skeleton is created once per client; refreshes only update the blocks inside.
+function renderClientPage() {
+  if (!$('client-top')) {
+    $('client-page').innerHTML = `
+      <div class="card" id="client-top"></div>
+      <div class="card section"><h3>Servers</h3><div id="client-servers"></div></div>
+      <div class="card section"><h3>Code</h3><div id="code-area"></div></div>
+      <div class="card section"><h3>Cameras</h3><div id="client-cams"></div></div>
+      <div class="card section"><h3>Remotes and laptops</h3><div id="client-devs"></div></div>`;
+  }
+  renderClientBlocks();
 }
 
-function renderClients() {
-  const clients = OVERVIEW.clients;
-  if (!clients.length) {
-    setHtml('clients', '<div class="card dim">No clients yet. Press <b>+ New client</b>.</div>');
+function renderClientBlocks() {
+  const c = PAGE;
+  const cid = esc(c.id);
+  const rec = c.recommended.map(r => `${r.instance_type} (${r.cameras} cam)`).join(' + ');
+  const servers = c.servers.length
+    ? `<div class="table-wrap"><table><tr><th>Server</th><th>State</th><th>IP now</th><th>IP in server config</th><th>Code</th><th>Cameras</th><th></th></tr>
+       ${c.servers.map(s => serverRow(c, s)).join('')}</table></div>
+       <p class="dim small">When a server is stopped and started, AWS gives it a new IP. At boot the server writes its new IP
+       into its own video config (✓ synced), and remotes, laptops and the website ask central for it, so nothing is edited by hand.</p>`
+    : `<div class="dim">No server yet. Recommended: ${esc(rec)}.</div>`;
+  const cams = c.cameras.map(k => `<tr><td>${esc(k.name)}</td><td>${esc(k.stream)}</td><td>${esc(k.camera_id)}</td>
+      <td>${esc((c.servers.find(s => s.id === k.server_id) || {}).instance_id || '')}</td></tr>`).join('');
+  const devs = c.devices.map(d => `<tr><td>${d.kind === 'remote' ? 'MK15 remote' : 'OBS laptop'}</td><td>${esc(d.label)}</td>
+      <td>${esc(d.camera_id)}</td><td>${d.revoked_at ? '<span class="dim">revoked</span>' : esc(ago(d.last_seen))}</td>
+      <td>${d.revoked_at ? '' : `<button class="btn small danger" onclick="revokeDevice(${d.id})">Revoke</button>`}</td></tr>`).join('');
+  setHtml('client-top', `
+    <div class="client-head">
+      <span class="name">${esc(c.name)}</span><span class="dim">${cid}</span>
+      <span class="tag ${esc(c.plan)}">${c.plan === 'ai' ? 'AI + auto-follow' : 'Live + camera control'}</span>
+      <span class="tag">${c.camera_count} camera${c.camera_count > 1 ? 's' : ''}</span>
+      ${c.auto_stop_minutes ? `<span class="tag">auto-stop ${c.auto_stop_minutes} min</span>` : ''}
+      ${c.has_portal_password ? '' : '<span class="tag" style="color:var(--amber)">no portal password</span>'}
+    </div>
+    <div class="actions">
+      ${c.servers.length ? `<button class="btn primary small" onclick="deployClient('${cid}')">Deploy this client's code to its servers</button>`
+                         : `<button class="btn primary small" onclick="provision('${cid}')">Create server(s)</button>`}
+      <button class="btn small" onclick="openAddServer('${cid}')">+ Server</button>
+      <button class="btn small" onclick="openDevice('${cid}')">+ Remote / OBS laptop</button>
+      <button class="btn small" onclick="openCamera('${cid}')">+ Camera</button>
+      <button class="btn small" onclick="openPortalPassword('${cid}')">Portal password</button>
+      <button class="btn small" onclick="revealKey('${cid}')">API key</button>
+      <button class="btn small" onclick="openAutoStop('${cid}', ${c.auto_stop_minutes || 0})">Auto-stop</button>
+      <button class="btn small ghost" onclick="openAttach('${cid}')">Attach existing server</button>
+    </div>`);
+  setHtml('client-servers', servers);
+  setHtml('client-cams', `<table><tr><th>Camera</th><th>Stream</th><th>ID</th><th>Server</th></tr>${cams || ''}</table>
+    ${cams ? '' : '<div class="dim small">none</div>'}`);
+  setHtml('client-devs', `<table><tr><th>Device</th><th>Label</th><th>Camera</th><th>Last seen</th><th></th></tr>${devs}</table>
+    ${devs ? '' : '<div class="dim small">none</div>'}`);
+  if (!$('code-area')) return;
+  if (CODE.client !== c.id) openCode(CODE.component || 'edge');       // first time on this client
+}
+
+// ------------------------------------------------------------------ code: view, edit, save, deploy
+const CODE = {client: null, component: 'edge', versions: null, version: null, files: [], open: null,
+              original: {}, edits: {}};
+
+async function openCode(component, version) {
+  const c = PAGE;
+  CODE.client = c.id;
+  CODE.component = component;
+  try {
+    CODE.versions = await api(`/clients/${enc(c.id)}/code/${component}/versions`);
+  } catch (e) { $('code-area').innerHTML = `<div class="err">${esc(e.message)}</div>`; return; }
+  CODE.version = version || CODE.versions.in_use;
+  CODE.edits = {}; CODE.original = {}; CODE.open = null; CODE.files = [];
+  if (CODE.version) {
+    try { CODE.files = (await api(`/clients/${enc(c.id)}/code/${component}/${CODE.version}/files`)).files; }
+    catch (e) { toast(e.message, true); }
+  }
+  renderCode();
+}
+
+function versionLabel(v) {
+  const own = v.client_id ? `${esc(PAGE.name)}'s own` : 'shared';
+  return `${esc(v.version)} · ${own} · ${esc(ago(v.created_at))}${v.note ? ' · ' + esc(v.note) : ''}`;
+}
+
+function renderCode() {
+  const comp = CODE.component, cid = esc(PAGE.id);
+  const V = CODE.versions;
+  const inUse = V.versions.find(v => v.version === V.in_use);
+  const tabs = `<div class="tabs">
+    <button class="btn small ${comp === 'edge' ? 'on' : ''}" onclick="openCode('edge')">Server code (detection, API, video config)</button>
+    <button class="btn small ${comp === 'agent' ? 'on' : ''}" onclick="openCode('agent')">Remote code (MK15 gimbal agent)</button></div>`;
+  if (!V.versions.length) {
+    $('code-area').innerHTML = tabs + `<p class="dim">No version published yet. It is published automatically on the first
+      ${comp === 'edge' ? 'server' : 'remote'}, or press Publish at the top.</p>`;
     return;
   }
-  setHtml('clients', clients.map(c => {
-    const rec = c.recommended.map(r => `${r.instance_type} (${r.cameras} cam)`).join(' + ');
-    const servers = c.servers.length
-      ? `<div class="table-wrap"><table><tr><th>Server</th><th>State</th><th>IP now</th><th>Code</th><th>Cameras</th><th></th></tr>
-         ${c.servers.map(s => serverRow(c, s)).join('')}</table></div>`
-      : `<div class="dim">No server yet. Recommended: ${esc(rec)}.</div>`;
-    const cams = c.cameras.map(k => `<span class="tag">${esc(k.name)} · ${esc(k.stream)}</span>`).join(' ');
-    const devs = c.devices.filter(d => !d.revoked_at).map(d =>
-      `<span class="tag" title="last seen ${esc(when(d.last_seen))}">${d.kind === 'remote' ? 'MK15' : 'OBS'} · ${esc(d.camera_id)} · ${esc(d.label)} ` +
-      `<a href="#" onclick="revokeDevice(${d.id});return false" title="revoke">✕</a></span>`).join(' ');
-    return `<div class="card client">
-      <div class="client-head">
-        <span class="name">${esc(c.name)}</span><span class="dim">${esc(c.id)}</span>
-        <span class="tag ${esc(c.plan)}">${c.plan === 'ai' ? 'AI + follow' : 'Live + control'}</span>
-        <span class="tag">${c.camera_count} camera${c.camera_count > 1 ? 's' : ''}</span>
-        ${c.auto_stop_minutes ? `<span class="tag">auto-stop ${c.auto_stop_minutes} min</span>` : ''}
-        ${c.has_portal_password ? '' : '<span class="tag" style="color:var(--amber)">no portal password</span>'}
+  const opts = V.versions.map(v => `<option value="${esc(v.version)}" ${v.version === CODE.version ? 'selected' : ''}>${versionLabel(v)}</option>`).join('');
+  const files = CODE.files.map(f => `<div class="${f.path === CODE.open ? 'sel' : ''} ${CODE.edits[f.path] !== undefined ? 'changed' : ''} ${f.editable ? '' : 'locked'}"
+      ${f.editable ? `onclick="openFile('${esc(f.path)}')"` : 'title="not a text file"'}>${esc(f.path)}</div>`).join('');
+  const nEdits = Object.keys(CODE.edits).length;
+  $('code-area').innerHTML = tabs + `
+    <div class="small">In use for ${esc(PAGE.name)}: <b>${esc(V.in_use || '-')}</b>
+      ${inUse && inUse.client_id ? `(this client's own version)` : '(shared)'}
+      ${inUse && inUse.client_id ? `<button class="btn small ghost" onclick="useShared('${cid}')">Go back to the shared version</button>` : ''}
+    </div>
+    <div class="actions">
+      <label style="flex-direction:row;align-items:center;gap:8px">Viewing version
+        <select id="code-version" onchange="openCode('${comp}', this.value)">${opts}</select></label>
+      ${CODE.version !== V.in_use ? `<button class="btn small" onclick="useVersion('${cid}','${esc(CODE.version)}')">Use this version for ${esc(PAGE.name)}</button>` : ''}
+    </div>
+    <div class="code-wrap">
+      <div class="files">${files}</div>
+      <div>
+        <div class="row-between small"><span id="code-path" class="dim">${CODE.open ? esc(CODE.open) : 'Pick a file on the left'}</span>
+          <span class="dim">${nEdits ? `${nEdits} file(s) changed, not saved` : ''}</span></div>
+        <textarea class="code" id="code-text" spellcheck="false" ${CODE.open ? '' : 'disabled'}></textarea>
+        <div class="actions">
+          <input id="code-note" placeholder="What did you change? (shown in the version list)" style="flex:1;min-width:200px">
+          <button class="btn primary" ${nEdits ? '' : 'disabled'} onclick="saveCode('${cid}')">Save as ${esc(PAGE.name)}'s version</button>
+          <button class="btn danger" ${nEdits ? '' : 'disabled'} onclick="discardCode()">Discard changes</button>
+        </div>
+        <p class="dim small">Saving makes a new version for <b>${esc(PAGE.name)} only</b> (other clients keep theirs) and checks
+          Python files for mistakes first. ${comp === 'edge'
+            ? 'Then press <b>Deploy this client\'s code to its servers</b>; a server that fails its health check goes back to the previous version by itself.'
+            : 'This client\'s remotes install it by themselves within about 10 seconds.'}</p>
       </div>
-      <div class="actions">
-        ${c.servers.length ? '' : `<button class="btn primary small" onclick="provision('${esc(c.id)}')">Create server(s)</button>`}
-        <button class="btn small" onclick="openDevice('${esc(c.id)}')">+ Remote / OBS laptop</button>
-        <button class="btn small" onclick="openCamera('${esc(c.id)}')">+ Camera</button>
-        <button class="btn small" onclick="openPortalPassword('${esc(c.id)}')">Portal password</button>
-        <button class="btn small" onclick="revealKey('${esc(c.id)}')">API key</button>
-        <button class="btn small" onclick="openAutoStop('${esc(c.id)}', ${c.auto_stop_minutes || 0})">Auto-stop</button>
-        <button class="btn small ghost" onclick="openAttach('${esc(c.id)}')">Attach existing server</button>
-      </div>
-      ${servers}
-      <div style="margin-top:8px" class="small"><span class="dim">Cameras:</span> ${cams || '<span class="dim">none</span>'}</div>
-      <div style="margin-top:4px" class="small"><span class="dim">Devices:</span> ${devs || '<span class="dim">none</span>'}</div>
     </div>`;
-  }).join(''));
+  const ta = $('code-text');
+  if (CODE.open) ta.value = CODE.edits[CODE.open] ?? CODE.original[CODE.open] ?? '';
+  ta.addEventListener('input', () => {
+    if (!CODE.open) return;
+    const changed = ta.value !== CODE.original[CODE.open];
+    const was = CODE.edits[CODE.open] !== undefined;
+    if (changed) CODE.edits[CODE.open] = ta.value; else delete CODE.edits[CODE.open];
+    if (changed !== was) { const pos = ta.selectionStart; renderCode(); $('code-text').focus(); $('code-text').selectionStart = $('code-text').selectionEnd = pos; }
+  });
+  ta.addEventListener('keydown', e => {          // Tab inserts spaces instead of leaving the box
+    if (e.key !== 'Tab') return;
+    e.preventDefault();
+    const s = ta.selectionStart;
+    ta.setRangeText('    ', s, ta.selectionEnd, 'end');
+    ta.dispatchEvent(new Event('input'));
+  });
 }
 
+async function openFile(path) {
+  if (CODE.original[path] === undefined) {
+    try {
+      const r = await api(`/clients/${enc(PAGE.id)}/code/${CODE.component}/${CODE.version}/file?path=${enc(path)}`);
+      CODE.original[path] = r.text;
+    } catch (e) { return toast(e.message, true); }
+  }
+  CODE.open = path;
+  renderCode();
+}
+
+function discardCode() {
+  if (confirm('Throw away the unsaved changes?')) { CODE.edits = {}; renderCode(); }
+}
+
+async function saveCode(cid) {
+  const n = Object.keys(CODE.edits).length;
+  if (!confirm(`Save ${n} changed file(s) as a new version for ${PAGE.name}?`)) return;
+  try {
+    const rel = await api(`/clients/${enc(cid)}/code/${CODE.component}`, 'POST',
+      {base_version: CODE.version, changes: CODE.edits, note: $('code-note').value.trim()});
+    toast(`Saved as ${rel.version} for ${PAGE.name}` + (CODE.component === 'edge' ? '. Press Deploy to send it to the servers.' : '. Remotes update in ~10 s.'));
+    await openCode(CODE.component, rel.version);
+    refresh();
+  } catch (e) { toast(e.message, true); }
+}
+
+async function useVersion(cid, version) {
+  if (!confirm(`Make ${version} the version ${PAGE.name} uses?`)) return;
+  await act(() => api(`/clients/${enc(cid)}/code/${CODE.component}/use`, 'POST', {version}), 'Done');
+  openCode(CODE.component);
+}
+async function useShared(cid) {
+  if (!confirm(`Go back to the shared version for ${PAGE.name}? (Its own versions are kept and can be picked again.)`)) return;
+  await act(() => api(`/clients/${enc(cid)}/code/${CODE.component}/use`, 'POST', {version: null}), 'Now using the shared version');
+  openCode(CODE.component);
+}
+function deployClient(cid) {
+  if (confirm(`Deploy ${PAGE.name}'s code to all of its running servers?`))
+    act(() => api(`/clients/${enc(cid)}/deploy`, 'POST'), 'Deploy started. Follow it under Jobs.');
+}
+
+// ------------------------------------------------------------------ jobs and activity
 function renderJobs(jobs) {
   setHtml('jobs', jobs.length ? jobs.map(j => `<div class="item click" onclick="openJob(${j.id})">
       <div class="row-between"><b>${esc(j.kind)}</b><span class="job-state ${esc(j.state)}">${esc(j.state)}</span></div>
@@ -200,19 +423,35 @@ function renderAudit(entries) {
     <div class="dim">${esc(e.actor)} · ${esc(ago(e.ts))}${e.detail ? ' · ' + esc(e.detail) : ''}</div></div>`).join(''));
 }
 
-// ------------------------------------------------------------------ new client
+async function openJob(id) {
+  const load = async () => {
+    try {
+      const j = await api(`/jobs/${id}`);
+      $('modal-title').textContent = `${j.kind}: ${j.target} (${j.state})`;
+      $('job-out').textContent = j.log || '(no output yet)';
+      $('job-out').scrollTop = 1e9;
+      if (!['queued', 'running'].includes(j.state)) clearInterval(openJob._t);
+    } catch (e) {}
+  };
+  openModal('Job', '<pre class="out" id="job-out">Loading…</pre>');
+  clearInterval(openJob._t);
+  await load();
+  openJob._t = setInterval(load, 2000);
+}
+
+// ------------------------------------------------------------------ new client and servers
 function openNewClient() {
   openModal('New client', `
     <div class="form-grid">
-      <label>Client ID (lowercase, used in links)<input id="nc-id" placeholder="acme-farms"></label>
-      <label>Name<input id="nc-name" placeholder="Acme Farms"></label>
-      <label>Plan<select id="nc-plan"><option value="live">Live stream + camera control</option>
-        <option value="ai">AI detection + auto-follow</option></select></label>
+      <label>Client ID (short code: used for their website login and in links)<input id="nc-id" placeholder="acme-farms"></label>
+      <label>Name (shown in this control room)<input id="nc-name" placeholder="Acme Farms"></label>
+      <label>What they get<select id="nc-plan"><option value="live">Live stream + camera control</option>
+        <option value="ai">Live + AI detection + auto-follow</option></select></label>
       <label>Cameras (drones)<input id="nc-cams" type="number" min="1" max="50" value="1"></label>
     </div>
     <div id="nc-sizing" class="dim"></div>
     <label style="flex-direction:row;align-items:center;gap:8px;color:var(--text)">
-      <input type="checkbox" id="nc-provision" checked> Create the server(s) now and install everything</label>
+      <input type="checkbox" id="nc-provision" checked> Create the server(s) now and install the code</label>
     <div class="err" id="nc-err"></div>
     <div><button class="btn primary" onclick="createClient()">Create</button></div>`);
   ['nc-plan', 'nc-cams'].forEach(id => $(id).addEventListener('input', sizingPreview));
@@ -222,39 +461,56 @@ function openNewClient() {
 async function sizingPreview() {
   try {
     const r = await api(`/sizing?plan=${$('nc-plan').value}&cameras=${Math.max(1, +$('nc-cams').value || 1)}`);
-    $('nc-sizing').innerHTML = 'Server(s): ' + r.servers.map(s => `<b>${esc(s.instance_type)}</b> for ${s.cameras} camera(s)`).join(' + ');
+    $('nc-sizing').innerHTML = 'Server(s) for this client: ' + r.servers.map(s => `<b>${esc(s.instance_type)}</b> for ${s.cameras} camera(s)`).join(' + ');
   } catch (e) {}
 }
 
 async function createClient() {
-  const body = {id: $('nc-id').value.trim(), name: $('nc-name').value.trim(), plan: $('nc-plan').value,
+  const body = {id: $('nc-id').value.trim().toLowerCase(), name: $('nc-name').value.trim(), plan: $('nc-plan').value,
                 cameras: +$('nc-cams').value || 1};
   try {
     await api('/clients', 'POST', body);
     if ($('nc-provision').checked) {
-      const r = await api(`/clients/${encodeURIComponent(body.id)}/provision`, 'POST', {});
+      const r = await api(`/clients/${enc(body.id)}/provision`, 'POST', {});
       toast(`Creating ${r.servers.length} server(s). Follow it under Jobs.`);
     } else toast('Client created');
     closeModal();
-    refresh();
+    location.hash = `client/${body.id}`;
   } catch (e) { $('nc-err').textContent = e.message; }
 }
 
-function provision(clientId) {
-  const c = OVERVIEW.clients.find(x => x.id === clientId);
-  const rec = c.recommended.map(r => `${r.instance_type} (${r.cameras} cam)`).join(' + ');
-  if (!confirm(`Create ${rec} for ${c.name}? AWS starts billing when they run.`)) return;
-  act(() => api(`/clients/${encodeURIComponent(clientId)}/provision`, 'POST', {}), 'Creating. Follow it under Jobs.');
+function provision(cid) {
+  const rec = PAGE.recommended.map(r => `${r.instance_type} (${r.cameras} cam)`).join(' + ');
+  if (!confirm(`Create ${rec} for ${PAGE.name}? AWS bills while they run.`)) return;
+  act(() => api(`/clients/${enc(cid)}/provision`, 'POST', {}), 'Creating. Follow it under Jobs.');
 }
 
-// ------------------------------------------------------------------ servers
+function openAddServer(cid) {
+  openModal(`Add a server to ${PAGE.name}`, `
+    <p class="dim">For more cameras, or to replace a server that failed to start. New cameras continue the numbering.</p>
+    <div class="form-grid">
+      <label>Size<select id="as-type">${SERVER_TYPES.map(t => `<option ${t === (PAGE.plan === 'ai' ? 'g4dn.xlarge' : 't3.medium') ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+      <label>Kind<select id="as-role"><option value="${esc(PAGE.plan)}">${PAGE.plan === 'ai' ? 'AI' : 'Live'}</option>
+        <option value="${PAGE.plan === 'ai' ? 'live' : 'ai'}">${PAGE.plan === 'ai' ? 'Live' : 'AI'}</option></select></label>
+      <label>New cameras on it<input id="as-cams" type="number" min="1" max="10" value="1"></label>
+    </div><div class="err" id="as-err"></div>
+    <div><button class="btn primary" onclick="addServer('${esc(cid)}')">Create server</button></div>`);
+}
+async function addServer(cid) {
+  try {
+    await api(`/clients/${enc(cid)}/provision`, 'POST',
+      {servers: [{instance_type: $('as-type').value, role: $('as-role').value, cameras: +$('as-cams').value || 1}]});
+    closeModal(); toast('Creating. Follow it under Jobs.'); refresh();
+  } catch (e) { $('as-err').textContent = e.message; }
+}
+
 function serverAction(id, action) { act(() => api(`/servers/${id}/${action}`, 'POST'), `${action} sent`); }
 function confirmStop(id, iid) {
   if (confirm(`Stop ${iid}? Live video for this client ends until it is started again.`)) serverAction(id, 'stop');
 }
 function deployServer(id) { act(() => api(`/servers/${id}/deploy`, 'POST', {}), 'Deploy started. Follow it under Jobs.'); }
 function deployAll() {
-  if (confirm('Deploy the current edge code to every running server?'))
+  if (confirm('Deploy to every running server of every client (each gets its own client\'s version)?'))
     act(() => api('/deploy-all', 'POST', {}), 'Deploys started. Follow them under Jobs.');
 }
 
@@ -273,7 +529,7 @@ async function openLogs(id) {
 async function loadLogs(id) {
   $('lg-out').textContent = 'Asking the server… (a few seconds)';
   try {
-    const r = await api(`/servers/${id}/logs?unit=${encodeURIComponent($('lg-unit').value)}&lines=${$('lg-lines').value}`);
+    const r = await api(`/servers/${id}/logs?unit=${enc($('lg-unit').value)}&lines=${$('lg-lines').value}`);
     $('lg-out').textContent = r.output || `(no output, status ${r.status})`;
     $('lg-out').scrollTop = 1e9;
   } catch (e) { $('lg-out').textContent = e.message; }
@@ -286,65 +542,62 @@ async function restartUnit(id) {
   catch (e) { $('lg-out').textContent = e.message; }
 }
 
-function openAttach(clientId) {
-  const c = OVERVIEW.clients.find(x => x.id === clientId);
-  openModal(`Attach an existing EC2 server to ${c.name}`, `
+function openAttach(cid) {
+  openModal(`Attach an existing EC2 server to ${PAGE.name}`, `
     <p class="dim">For a server you already have. It gets tagged as Agrocast's, so central may start/stop it.</p>
     <div class="form-grid">
       <label>Instance ID<input id="at-iid" placeholder="i-0123456789abcdef0"></label>
-      <label>Role<select id="at-role"><option value="${esc(c.plan)}">${esc(c.plan)}</option>
-        <option value="${c.plan === 'ai' ? 'live' : 'ai'}">${c.plan === 'ai' ? 'live' : 'ai'}</option></select></label>
+      <label>Kind<select id="at-role"><option value="${esc(PAGE.plan)}">${esc(PAGE.plan)}</option>
+        <option value="${PAGE.plan === 'ai' ? 'live' : 'ai'}">${PAGE.plan === 'ai' ? 'live' : 'ai'}</option></select></label>
     </div><div class="err" id="at-err"></div>
-    <div><button class="btn primary" onclick="attachServer('${esc(clientId)}')">Attach</button></div>`);
+    <div><button class="btn primary" onclick="attachServer('${esc(cid)}')">Attach</button></div>`);
 }
-async function attachServer(clientId) {
+async function attachServer(cid) {
   try {
-    await api(`/clients/${encodeURIComponent(clientId)}/servers`, 'POST', {instance_id: $('at-iid').value.trim(), role: $('at-role').value});
+    await api(`/clients/${enc(cid)}/servers`, 'POST', {instance_id: $('at-iid').value.trim(), role: $('at-role').value});
     closeModal(); toast('Server attached'); refresh();
   } catch (e) { $('at-err').textContent = e.message; }
 }
 
 // ------------------------------------------------------------------ cameras and devices
-function openCamera(clientId) {
-  const c = OVERVIEW.clients.find(x => x.id === clientId);
-  if (!c.servers.length) return toast('Create or attach a server first', true);
-  const n = c.cameras.length + 1;
-  openModal(`Add a camera to ${c.name}`, `
+function openCamera(cid) {
+  if (!PAGE.servers.length) return toast('Create or attach a server first', true);
+  const n = PAGE.cameras.length + 1;
+  openModal(`Add a camera to ${PAGE.name}`, `
     <div class="form-grid">
       <label>Name<input id="cm-name" value="Drone ${n}"></label>
       <label>Stream name<input id="cm-stream" value="${n === 1 ? 'drone' : 'drone' + n}"></label>
-      <label>Server<select id="cm-server">${c.servers.map(s => `<option value="${s.id}">${esc(s.instance_id)} (${esc(s.role)})</option>`).join('')}</select></label>
+      <label>Server<select id="cm-server">${PAGE.servers.map(s => `<option value="${s.id}">${esc(s.instance_id)} (${esc(s.role)})</option>`).join('')}</select></label>
     </div>
-    <p class="dim small">Then press Deploy on that server so it knows the new camera.</p>
+    <p class="dim small">Then press Deploy so the server knows the new camera.</p>
     <div class="err" id="cm-err"></div>
-    <div><button class="btn primary" onclick="addCamera('${esc(clientId)}')">Add</button></div>`);
+    <div><button class="btn primary" onclick="addCamera('${esc(cid)}')">Add</button></div>`);
 }
-async function addCamera(clientId) {
+async function addCamera(cid) {
   const stream = $('cm-stream').value.trim();
   try {
-    await api(`/clients/${encodeURIComponent(clientId)}/cameras`, 'POST',
+    await api(`/clients/${enc(cid)}/cameras`, 'POST',
       {camera_id: 'cam_' + stream, name: $('cm-name').value.trim(), stream, server_id: +$('cm-server').value});
     closeModal(); toast('Camera added'); refresh();
   } catch (e) { $('cm-err').textContent = e.message; }
 }
 
-function openDevice(clientId) {
-  const c = OVERVIEW.clients.find(x => x.id === clientId);
-  if (!c.cameras.length) return toast('Add a camera first', true);
-  openModal(`New device for ${c.name}`, `
+function openDevice(cid) {
+  if (!PAGE.cameras.length) return toast('Add a camera first', true);
+  openModal(`New device for ${PAGE.name}`, `
     <div class="form-grid">
       <label>Device<select id="dv-kind"><option value="remote">MK15 remote (gimbal control)</option>
         <option value="launcher">OBS laptop (one-click streaming)</option></select></label>
-      <label>Camera<select id="dv-cam">${c.cameras.map(k => `<option value="${esc(k.camera_id)}">${esc(k.name)} (${esc(k.stream)})</option>`).join('')}</select></label>
+      <label>Camera<select id="dv-cam">${PAGE.cameras.map(k => `<option value="${esc(k.camera_id)}">${esc(k.name)} (${esc(k.stream)})</option>`).join('')}</select></label>
       <label>Label<input id="dv-label" placeholder="e.g. RC #2"></label>
     </div>
     <div class="err" id="dv-err"></div>
-    <div><button class="btn primary" onclick="addDevice('${esc(clientId)}')">Create</button></div>
+    <div><button class="btn primary" onclick="addDevice('${esc(cid)}')">Create</button></div>
     <div id="dv-out"></div>`);
 }
-async function addDevice(clientId) {
+async function addDevice(cid) {
   try {
-    const d = await api(`/clients/${encodeURIComponent(clientId)}/devices`, 'POST',
+    const d = await api(`/clients/${enc(cid)}/devices`, 'POST',
       {kind: $('dv-kind').value, camera_id: $('dv-cam').value, label: $('dv-label').value.trim()});
     let html = `<p><b>Shown once.</b> Copy it now; it can't be shown again (make a new one if lost).</p>`;
     if (d.kind === 'remote') {
@@ -365,60 +618,61 @@ function revokeDevice(id) {
 }
 
 // ------------------------------------------------------------------ client settings
-function openPortalPassword(clientId) {
-  openModal(`Portal password for ${clientId}`, `
-    <p class="dim">The client signs in to the website with client ID <b>${esc(clientId)}</b> and this password.</p>
+function openPortalPassword(cid) {
+  openModal(`Portal password for ${cid}`, `
+    <p class="dim">The client signs in to the website with client ID <b>${esc(cid)}</b> and this password.</p>
     <label>New password (10+ characters)<input id="pp-pass" type="text" autocomplete="off"></label>
     <div class="actions"><button class="btn" onclick="$('pp-pass').value=randomPassword()">Generate</button>
-      <button class="btn primary" onclick="setPortalPassword('${esc(clientId)}')">Save</button></div>
+      <button class="btn primary" onclick="setPortalPassword('${esc(cid)}')">Save</button></div>
     <div class="err" id="pp-err"></div>`);
 }
 function randomPassword() {
   const a = new Uint8Array(12); crypto.getRandomValues(a);
   return Array.from(a, b => 'abcdefghjkmnpqrstuvwxyz23456789'[b % 31]).join('').replace(/(.{4})(?=.)/g, '$1-');
 }
-async function setPortalPassword(clientId) {
-  try { await api(`/clients/${encodeURIComponent(clientId)}/portal-password`, 'POST', {password: $('pp-pass').value}); closeModal(); toast('Saved'); refresh(); }
+async function setPortalPassword(cid) {
+  try { await api(`/clients/${enc(cid)}/portal-password`, 'POST', {password: $('pp-pass').value}); closeModal(); toast('Saved'); refresh(); }
   catch (e) { $('pp-err').textContent = e.message; }
 }
 
-async function revealKey(clientId) {
-  if (!confirm('Show this client\'s edge API key? (This is logged.)')) return;
+async function revealKey(cid) {
+  if (!confirm('Show this client\'s API key? (This is logged.)')) return;
   try {
-    const r = await api(`/clients/${encodeURIComponent(clientId)}/api-key`);
-    openModal(`API key for ${clientId}`, `<div class="secret" id="key-out">${esc(r.api_key)}</div>
-      <p class="dim small">Stored in AWS Parameter Store as ${esc(r.parameter)}. Remotes, launchers and the website
-      don't need it: they get it from central.</p>
+    const r = await api(`/clients/${enc(cid)}/api-key`);
+    openModal(`API key for ${cid}`, `<div class="secret" id="key-out">${esc(r.api_key)}</div>
+      <p class="dim small">Made by central when the client's first server was created: 32 random bytes, stored only in AWS
+      Parameter Store as ${esc(r.parameter)}. This client's servers get it during deploy and its remotes from central.
+      No other client has it.</p>
       <div class="actions"><button class="btn" onclick="copy($('key-out').textContent)">Copy</button></div>`);
   } catch (e) { toast(e.message, true); }
 }
 
-function openAutoStop(clientId, minutes) {
-  openModal(`Auto-stop for ${clientId}`, `
+function openAutoStop(cid, minutes) {
+  openModal(`Auto-stop for ${cid}`, `
     <p class="dim">Stop the server(s) when no camera sends video and no remote is connected for this long.
       Never stops a server it can't check.</p>
     <label>Minutes (empty = off)<input id="as-min" type="number" min="5" max="1440" value="${minutes || ''}"></label>
-    <div class="err" id="as-err"></div>
-    <div><button class="btn primary" onclick="setAutoStop('${esc(clientId)}')">Save</button></div>`);
+    <div class="err" id="as-min-err"></div>
+    <div><button class="btn primary" onclick="setAutoStop('${esc(cid)}')">Save</button></div>`);
 }
-async function setAutoStop(clientId) {
+async function setAutoStop(cid) {
   const v = $('as-min').value.trim();
-  try { await api(`/clients/${encodeURIComponent(clientId)}/auto-stop`, 'POST', {minutes: v ? +v : null}); closeModal(); refresh(); }
-  catch (e) { $('as-err').textContent = e.message; }
+  try { await api(`/clients/${enc(cid)}/auto-stop`, 'POST', {minutes: v ? +v : null}); closeModal(); refresh(); }
+  catch (e) { $('as-min-err').textContent = e.message; }
 }
 
-// ------------------------------------------------------------------ releases and jobs
+// ------------------------------------------------------------------ shared versions (top bar)
 function publish(kind) {
-  const what = kind === 'edge' ? 'edge server code' : 'remote agent';
-  if (!confirm(`Package the current ${what} as a new version?` + (kind === 'agent' ? ' Remotes update themselves within seconds.' : ' Servers get it when you press Deploy.'))) return;
+  const what = kind === 'edge' ? 'server code' : 'remote code';
+  if (!confirm(`Package the ${what} on this machine as a new SHARED version? Clients with their own version are not affected.`)) return;
   act(() => api(`/${kind === 'edge' ? 'edge' : 'agent'}/publish`, 'POST'), 'Published');
 }
 
 async function openReleases(kind) {
   const base = kind === 'edge' ? 'edge' : 'agent';
   try {
-    const list = (await api(`/${base}/releases`)).releases;
-    openModal(kind === 'edge' ? 'Edge code versions' : 'Remote agent versions', list.length ? `<table>
+    const list = (await api(`/${base}/releases`)).releases.filter(r => !r.client_id);
+    openModal(kind === 'edge' ? 'Shared server code versions' : 'Shared remote code versions', list.length ? `<table>
       <tr><th>Version</th><th>Published</th><th>By</th><th></th></tr>
       ${list.map(r => `<tr><td>${esc(r.version)}${r.is_current ? ' <span class="tag live">current</span>' : ''}</td>
         <td>${esc(ago(r.created_at))}</td><td>${esc(r.created_by || '')}</td>
@@ -427,23 +681,7 @@ async function openReleases(kind) {
   } catch (e) { toast(e.message, true); }
 }
 function setCurrent(base, version) {
-  act(() => api(`/${base}/current`, 'POST', {version}), `Current version is now ${version}`).then(() => closeModal());
-}
-
-async function openJob(id) {
-  const load = async () => {
-    try {
-      const j = await api(`/jobs/${id}`);
-      $('modal-title').textContent = `${j.kind}: ${j.target} (${j.state})`;
-      $('job-out').textContent = j.log || '(no output yet)';
-      $('job-out').scrollTop = 1e9;
-      if (!['queued', 'running'].includes(j.state)) clearInterval(openJob._t);
-    } catch (e) {}
-  };
-  openModal('Job', '<pre class="out" id="job-out">Loading…</pre>');
-  clearInterval(openJob._t);
-  await load();
-  openJob._t = setInterval(load, 2000);
+  act(() => api(`/${base}/current`, 'POST', {version}), `Shared version is now ${version}`).then(() => closeModal());
 }
 
 start();

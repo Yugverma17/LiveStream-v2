@@ -20,6 +20,12 @@ COMPONENT = "gimbal_agent"
 VERSION_RE = re.compile(r"^[0-9a-f]{12}$")
 SKIP_DIRS = {"__pycache__", ".pytest_cache"}
 SKIP_FILES = {"VERSION"}
+TEXT_SUFFIXES = (".py", ".sh", ".txt", ".tmpl", ".service", ".md", ".json", ".yml", ".yaml", ".ini", ".cfg")
+MAX_EDIT_BYTES = 500_000
+
+
+def is_text(rel):
+    return rel.endswith(TEXT_SUFFIXES)
 
 
 def _source_files(source_dir):
@@ -42,6 +48,12 @@ def build_package(source_dir, top=COMPONENT, marker="__main__.py"):
     files = _source_files(source_dir)
     if not any(rel == marker for rel, _ in files):
         raise ValueError(f"{source_dir} doesn't look like {top} (no {marker})")
+    return pack(files, top)
+
+
+def pack(files, top):
+    """(tar.gz bytes, version) from [(relative path, bytes)], reproducibly."""
+    files = sorted(files)
     h = hashlib.sha256()
     for rel, data in files:
         h.update(rel.encode() + b"\0" + data + b"\0")
@@ -102,6 +114,73 @@ class ReleaseStore:
 
     def list(self):
         return self.registry.releases(self.component)
+
+    # ---------------------------------------------------------------- browsing and editing code
+    def read_files(self, version):
+        """[(relative path, bytes)] inside a version (without its VERSION stamp)."""
+        path = self.package_path(version)
+        if not path:
+            raise KeyError(f"version {version}")
+        out = []
+        with tarfile.open(path, mode="r:gz") as tar:
+            for m in tar.getmembers():
+                rel = m.name.split("/", 1)[1] if "/" in m.name else m.name
+                if m.isfile() and rel != "VERSION":
+                    out.append((rel, tar.extractfile(m).read()))
+        return sorted(out)
+
+    def file_list(self, version):
+        return [{"path": rel, "size": len(data), "editable": is_text(rel)} for rel, data in self.read_files(version)]
+
+    def read_file(self, version, rel):
+        for name, data in self.read_files(version):
+            if name == rel:
+                if not is_text(rel):
+                    raise ValueError("only text files can be opened here")
+                return data.decode("utf-8")
+        raise KeyError(rel)
+
+    def publish_edit(self, base_version, changes, actor, client_id, note=""):
+        """A new version = base_version with some files changed, made for ONE client. The shared
+        version and other clients are not affected. Python files must compile, so a typo is
+        caught here instead of on the server."""
+        files = dict(self.read_files(base_version))
+        if not changes:
+            raise ValueError("nothing changed")
+        for rel, text in changes.items():
+            if rel not in files:
+                raise ValueError(f"{rel} is not in version {base_version}")
+            if not is_text(rel):
+                raise ValueError(f"{rel} can't be edited here")
+            if len(text) > MAX_EDIT_BYTES:
+                raise ValueError(f"{rel} is too large")
+            data = text.replace("\r\n", "\n").encode("utf-8")
+            if rel.endswith(".py"):
+                try:
+                    compile(data, rel, "exec")
+                except SyntaxError as e:
+                    raise ValueError(f"{rel} line {e.lineno}: {e.msg}") from e
+            files[rel] = data
+        data, version = pack(list(files.items()), self.top)
+        if version == base_version:
+            raise ValueError("nothing changed")
+        path = self._path(version)
+        if not os.path.exists(path):
+            os.makedirs(self.dir, exist_ok=True)
+            with open(path + ".tmp", "wb") as f:
+                f.write(data)
+            os.replace(path + ".tmp", path)
+        self.registry.add_release(self.component, version, hashlib.sha256(data).hexdigest(), len(data), actor,
+                                  client_id=client_id, based_on=base_version,
+                                  note=(note or "edited: " + ", ".join(sorted(changes)))[:300])
+        return self.release(version)
+
+    def version_for(self, client):
+        """The version a client's servers/remotes should run: its own if pinned, else the shared one."""
+        pinned = client.get("edge_version" if self.component == "edge" else "agent_version")
+        if pinned and self.package_path(pinned):
+            return self.release(pinned)
+        return self.current()
 
 
 def AgentReleases(registry, releases_dir):

@@ -1,5 +1,6 @@
 """Health (no key, for load checks) and per-camera status (for the admin status lights)."""
 
+import os
 import time
 
 from fastapi import APIRouter, Depends
@@ -9,6 +10,16 @@ from ..deps import json_body, cam_of
 VERSION = "5.0"
 WORKER_ALIVE_S = 15.0      # worker heartbeats every 5 s
 REMOTE_ALIVE_S = 3.0       # the remote polls every 0.1 s
+PUBLIC_IP_FILE = os.environ.get("AGROCAST_PUBLIC_IP_FILE", "/var/lib/agrocast/public_ip")
+
+
+def configured_ip(path=None):
+    """The public IP agrocast-boot wrote into this server's video config at its last boot."""
+    try:
+        with open(path or PUBLIC_IP_FILE, encoding="utf-8") as f:
+            return f.read().strip() or None
+    except OSError:
+        return None
 
 
 def build_public():
@@ -57,6 +68,7 @@ def build(store, live, probe):
                 "remote_connected": bool(remote_ts and now - remote_ts < REMOTE_ALIVE_S),
             })
         return {"version": VERSION, "time": now, "mediamtx_reachable": paths is not None,
+                "public_ip": configured_ip(),
                 "session_active": session.get("active", False), "cameras": cameras}
 
     return r

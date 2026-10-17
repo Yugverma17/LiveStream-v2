@@ -16,7 +16,7 @@ DEVICE_KINDS = ("remote", "launcher")
 CLIENT_ID = re.compile(r"^[a-z0-9][a-z0-9-]{1,30}$")
 NAME_ID = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
 INSTANCE_ID = re.compile(r"^i-[0-9a-f]{8,17}$")
-CLIENT_COLUMNS = ("SELECT id, name, plan, cameras, auto_stop_minutes, created_at, "
+CLIENT_COLUMNS = ("SELECT id, name, plan, cameras, auto_stop_minutes, created_at, edge_version, agent_version, "
                   "portal_password_hash IS NOT NULL AS has_portal_password ")
 
 SCHEMA = """
@@ -25,7 +25,8 @@ CREATE TABLE IF NOT EXISTS admins (
 );
 CREATE TABLE IF NOT EXISTS clients (
     id TEXT PRIMARY KEY, name TEXT NOT NULL, plan TEXT NOT NULL, cameras INTEGER NOT NULL,
-    portal_password_hash TEXT, auto_stop_minutes INTEGER, created_at REAL NOT NULL
+    portal_password_hash TEXT, auto_stop_minutes INTEGER, created_at REAL NOT NULL,
+    edge_version TEXT, agent_version TEXT           -- this client's own code version, NULL = shared
 );
 CREATE TABLE IF NOT EXISTS servers (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -49,6 +50,7 @@ CREATE TABLE IF NOT EXISTS devices (
 CREATE TABLE IF NOT EXISTS releases (
     component TEXT NOT NULL, version TEXT NOT NULL, sha256 TEXT NOT NULL, size INTEGER NOT NULL,
     created_at REAL NOT NULL, created_by TEXT, is_current INTEGER NOT NULL DEFAULT 0,
+    client_id TEXT, based_on TEXT, note TEXT,        -- client_id set = made for that client only
     PRIMARY KEY (component, version)
 );
 CREATE TABLE IF NOT EXISTS jobs (
@@ -74,9 +76,21 @@ class Registry:
             self._db.execute("PRAGMA journal_mode=WAL")
         self._db.execute("PRAGMA foreign_keys=ON")
         self._db.executescript(SCHEMA)
+        self._add_missing_columns()
         # a restart interrupts whatever was running; say so instead of showing "running" forever
         self._db.execute("UPDATE jobs SET state='interrupted', finished_at=? WHERE state IN ('queued','running')",
                          (self.clock(),))
+
+    def _add_missing_columns(self):
+        """Databases made by an older version get the new columns (data is kept)."""
+        wanted = {"clients": ["edge_version TEXT", "agent_version TEXT", "auto_stop_minutes INTEGER"],
+                  "servers": ["deployed_version TEXT", "deployed_at REAL"],
+                  "releases": ["client_id TEXT", "based_on TEXT", "note TEXT"]}
+        for table, cols in wanted.items():
+            have = {r[1] for r in self._db.execute(f"PRAGMA table_info({table})")}
+            for col in cols:
+                if col.split()[0] not in have:
+                    self._db.execute(f"ALTER TABLE {table} ADD COLUMN {col}")
 
     def _tx(self):
         return _Transaction(self._db, self._lock)
@@ -226,10 +240,11 @@ class Registry:
                 raise KeyError(device_id)
 
     # ---------------------------------------------------------------- releases
-    def add_release(self, component, version, sha256, size, created_by):
+    def add_release(self, component, version, sha256, size, created_by, client_id=None, based_on=None, note=None):
         with self._tx() as db:
-            db.execute("INSERT OR IGNORE INTO releases (component, version, sha256, size, created_at, created_by) "
-                       "VALUES (?,?,?,?,?,?)", (component, version, sha256, size, self.clock(), created_by))
+            db.execute("INSERT OR IGNORE INTO releases (component, version, sha256, size, created_at, created_by, "
+                       "client_id, based_on, note) VALUES (?,?,?,?,?,?,?,?,?)",
+                       (component, version, sha256, size, self.clock(), created_by, client_id, based_on, note))
 
     def set_current_release(self, component, version):
         with self._tx() as db:
@@ -244,6 +259,25 @@ class Registry:
 
     def releases(self, component):
         return self._all("SELECT * FROM releases WHERE component=? ORDER BY created_at DESC", (component,))
+
+    def releases_for(self, component, client_id):
+        """The shared versions plus the ones made for this client (never another client's)."""
+        return self._all("SELECT * FROM releases WHERE component=? AND (client_id IS NULL OR client_id=?) "
+                         "ORDER BY created_at DESC", (component, client_id))
+
+    def set_client_version(self, client_id, component, version):
+        """Pin a client to its own code version (None = follow the shared current one)."""
+        col = {"edge": "edge_version", "gimbal_agent": "agent_version"}[component]
+        with self._tx() as db:
+            if version is not None:
+                row = db.execute("SELECT client_id FROM releases WHERE component=? AND version=?",
+                                 (component, version)).fetchone()
+                if not row:
+                    raise KeyError(version)
+                if row[0] not in (None, client_id):
+                    raise ValueError("that version was made for another client")
+            if not db.execute(f"UPDATE clients SET {col}=? WHERE id=?", (version, client_id)).rowcount:
+                raise KeyError(client_id)
 
     # ---------------------------------------------------------------- jobs
     def add_job(self, kind, target, actor):

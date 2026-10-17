@@ -24,31 +24,21 @@
 <!-- APP -->
 <div id="app" hidden>
   <header class="top">
-    <div class="brand">Agrocast <span>Control Room</span></div>
+    <a class="brand" href="#">Agrocast <span>Control Room</span></a>
     <div class="pill" id="aws-pill">AWS …</div>
     <div class="releases">
-      <span title="Code running on client servers">Edge code <b id="rel-edge">-</b></span>
-      <button class="btn small" onclick="publish('edge')" title="Package the current edge code as a new version">Publish</button>
+      <span title="Code that new clients and clients without their own version use">Shared server code <b id="rel-edge">-</b></span>
+      <button class="btn small" onclick="publish('edge')" title="Package the code on this machine as a new shared version">Publish</button>
       <button class="btn small" onclick="openReleases('edge')">Versions</button>
-      <span title="Code running on MK15 remotes">Remote agent <b id="rel-agent">-</b></span>
-      <button class="btn small" onclick="publish('agent')" title="Remotes pick it up within ~10 s">Publish</button>
+      <span title="Code on MK15 remotes">Shared remote code <b id="rel-agent">-</b></span>
+      <button class="btn small" onclick="publish('agent')">Publish</button>
       <button class="btn small" onclick="openReleases('agent')">Versions</button>
     </div>
     <div class="me"><span id="me"></span> <button class="btn small ghost" onclick="logout()">Log out</button></div>
   </header>
 
   <main>
-    <section class="col-main">
-      <div class="row-between">
-        <h2>Clients</h2>
-        <div>
-          <button class="btn" onclick="deployAll()">Deploy to all running servers</button>
-          <button class="btn primary" onclick="openNewClient()">+ New client</button>
-        </div>
-      </div>
-      <div id="clients"><div class="dim">Loading…</div></div>
-    </section>
-
+    <section class="col-main" id="view"></section>
     <aside class="col-side">
       <h2>Jobs</h2>
       <div id="jobs" class="list"></div>

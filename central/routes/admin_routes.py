@@ -14,6 +14,12 @@ the audit log (who, what, when).
   POST /admin/api/servers/{id}/start | /stop
   GET  /admin/api/agent/releases     POST /admin/api/agent/publish     POST /admin/api/agent/current {version}
   GET  /admin/api/audit
+  GET  /admin/api/clients/{id}                          one client's page
+  POST /admin/api/clients/{id}/deploy                   deploy this client's version to its servers
+  GET  /admin/api/clients/{id}/code/{edge|agent}/versions
+  GET  /admin/api/clients/{id}/code/{edge|agent}/{version}/files      (and /file?path=)
+  POST /admin/api/clients/{id}/code/{edge|agent}       {base_version, changes: {path: text}, note}
+  POST /admin/api/clients/{id}/code/{edge|agent}/use   {version | null}
 """
 
 from fastapi import APIRouter, Depends, Request, Response
@@ -72,7 +78,10 @@ def build(registry, fleet, secrets, status, releases, edge_releases, ops, signer
     @r.get("/overview")
     def overview(user=Depends(admin)):
         edge_rel, agent_rel = edge_releases.current(), releases.current()
-        return {**status.overview(),
+        ov = status.overview()
+        for c in ov["clients"]:                 # the code version each client's servers should run
+            c["edge_in_use"] = (edge_releases.version_for(c) or {}).get("version")
+        return {**ov,
                 "releases": {"edge": edge_rel and edge_rel["version"], "gimbal_agent": agent_rel and agent_rel["version"]},
                 "jobs": registry.jobs(15)}
 
@@ -286,6 +295,90 @@ def build(registry, fleet, secrets, status, releases, edge_releases, ops, signer
             edge_releases.set_current(version)
         registry.log(user, "set_edge_version", version)
         return {"current": version}
+
+    # ---------------------------------------------------------------- one client's page and code
+    @r.get("/clients/{client_id}")
+    def client_page(client_id: str, user=Depends(admin)):
+        client_or_404(client_id)
+        ov = status.overview()
+        c = next(x for x in ov["clients"] if x["id"] == client_id)
+        edge_rel = edge_releases.version_for(registry.client(client_id))
+        agent_rel = releases.version_for(registry.client(client_id))
+        c["code"] = {"edge": edge_rel, "agent": agent_rel}
+        c["jobs"] = [j for j in registry.jobs(200) if (j["target"] or "").split(" ")[0] == client_id][:20]
+        c["audit"] = [e for e in registry.audit(300) if e["target"] == client_id][:30]
+        return {"client": c, "aws_reachable": ov["aws_reachable"]}
+
+    @r.post("/clients/{client_id}/deploy")
+    def deploy_client(client_id: str, user=Depends(admin)):
+        client_or_404(client_id)
+        with user_errors():
+            return {"jobs": ops.deploy_all(user, client_id)}
+
+    def store(component):
+        if component not in ("edge", "agent"):
+            error(404, "component is edge or agent")
+        return edge_releases if component == "edge" else releases
+
+    def visible_version(client_id, component, version):
+        """A version this client may see: a shared one or its own, never another client's."""
+        rel = store(component).release(version)
+        if not rel or rel["client_id"] not in (None, client_id):
+            error(404, "no such version for this client")
+        return rel
+
+    @r.get("/clients/{client_id}/code/{component}/versions")
+    def code_versions(client_id: str, component: str, user=Depends(admin)):
+        client_or_404(client_id)
+        st = store(component)
+        current = st.version_for(registry.client(client_id))
+        shared = st.current()
+        rows = registry.releases_for(st.component, client_id)
+        return {"in_use": current and current["version"], "shared_current": shared and shared["version"],
+                "versions": rows}
+
+    @r.get("/clients/{client_id}/code/{component}/{version}/files")
+    def code_files(client_id: str, component: str, version: str, user=Depends(admin)):
+        client_or_404(client_id)
+        visible_version(client_id, component, version)
+        with user_errors():
+            return {"files": store(component).file_list(version)}
+
+    @r.get("/clients/{client_id}/code/{component}/{version}/file")
+    def code_file(client_id: str, component: str, version: str, path: str, user=Depends(admin)):
+        client_or_404(client_id)
+        visible_version(client_id, component, version)
+        with user_errors():
+            return {"path": path, "text": store(component).read_file(version, path)}
+
+    @r.post("/clients/{client_id}/code/{component}")
+    def code_save(client_id: str, component: str, data=Depends(json_object), user=Depends(admin)):
+        """Save edited files as a NEW version for this client only, and make it the one its
+        servers (or remotes) use. Press Deploy to send it to the servers."""
+        client_or_404(client_id)
+        base = str(data.get("base_version", ""))
+        visible_version(client_id, component, base)
+        changes = data.get("changes")
+        if not isinstance(changes, dict) or not all(isinstance(v, str) for v in changes.values()):
+            error(400, "changes: {path: text}")
+        st = store(component)
+        with user_errors():
+            rel = st.publish_edit(base, changes, user, client_id, str(data.get("note", "")))
+            registry.set_client_version(client_id, st.component, rel["version"])
+        registry.log(user, f"edit_{component}_code", client_id, f"{rel['version']} from {base}: {rel['note']}")
+        return rel
+
+    @r.post("/clients/{client_id}/code/{component}/use")
+    def code_use(client_id: str, component: str, data=Depends(json_object), user=Depends(admin)):
+        client_or_404(client_id)
+        st = store(component)
+        version = data.get("version") or None
+        if version:
+            visible_version(client_id, component, version)
+        with user_errors():
+            registry.set_client_version(client_id, st.component, version)
+        registry.log(user, f"use_{component}_version", client_id, version or "shared")
+        return {"in_use": (st.version_for(registry.client(client_id)) or {}).get("version")}
 
     @r.get("/audit")
     def audit(limit: int = 100, user=Depends(admin)):

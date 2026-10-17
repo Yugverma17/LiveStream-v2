@@ -12,12 +12,14 @@ HOME_DIR="$HOME/.agrocast"
 AGENT_DIR="$HOME_DIR/agent"
 CONFIG="$HOME_DIR/agent.json"
 CENTRAL=$(python -c "import json,sys;print(json.load(open(sys.argv[1])).get('central_url',''))" "$CONFIG" 2>/dev/null)
+CLIENT=$(python -c "import json,sys;print(json.load(open(sys.argv[1])).get('client',''))" "$CONFIG" 2>/dev/null)
 
 installed_version() { cat "$AGENT_DIR/gimbal_agent/VERSION" 2>/dev/null || echo none; }
 
 try_update() {
   [ -z "$CENTRAL" ] && return
-  manifest=$(curl -sf --max-time 10 "$CENTRAL/api/agent/manifest") || return
+  # this client's version (a client can have its own, edited in the admin room)
+  manifest=$(curl -sf --max-time 10 "$CENTRAL/api/agent/manifest?client=$CLIENT") || return
   version=$(echo "$manifest" | python -c "import sys,json;print(json.load(sys.stdin)['version'])") || return
   sha=$(echo "$manifest" | python -c "import sys,json;print(json.load(sys.stdin)['sha256'])") || return
   case "$version" in ""|*[!0-9a-f]*) echo "[start-agent] bad version in manifest"; return;; esac

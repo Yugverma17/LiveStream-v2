@@ -82,7 +82,7 @@ def create_app(settings, registry=None, fleet=None, secrets=None, commands=None,
         return {"status": "running"}
 
     app.include_router(discover_routes.build(registry, status, secrets))
-    app.include_router(agent_routes.build(agent_releases, settings.termux_dir, settings.public_url))
+    app.include_router(agent_routes.build(agent_releases, settings.termux_dir, settings.public_url, registry))
     app.include_router(edge_routes.build(ops, edge_releases))
     app.include_router(portal_routes.build(registry, status, secrets, edge, signer,
                                            security.LoginThrottle(clock=clock), settings.cookie_secure))

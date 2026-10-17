@@ -14,7 +14,7 @@ from ..deps import error
 NO_CACHE = {"Cache-Control": "no-store"}
 
 
-def build(releases, termux_dir, public_url):
+def build(releases, termux_dir, public_url, registry):
     r = APIRouter(prefix="/api/agent")
 
     def script(name):
@@ -25,8 +25,10 @@ def build(releases, termux_dir, public_url):
             error(404, f"{name} not available")
 
     @r.get("/manifest")
-    def manifest():
-        rel = releases.current()
+    def manifest(client: str = ""):
+        # a client with its own agent version gets that one; everyone else the shared one
+        c = registry.client(client) if client else None
+        rel = releases.version_for(c) if c else releases.current()
         if not rel:
             error(404, "no agent version published yet")
         return {"version": rel["version"], "sha256": rel["sha256"], "size": rel["size"]}

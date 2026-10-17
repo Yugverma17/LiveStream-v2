@@ -17,7 +17,7 @@ def main():
     log = logging.getLogger("agent")
     cfg = config.load()
 
-    updater = UpdateWatcher(cfg.central_url)
+    updater = UpdateWatcher(cfg.central_url, client=cfg.client)
     updater.start()
     stop = {"flag": False}
     signal.signal(signal.SIGTERM, lambda *_: stop.update(flag=True))

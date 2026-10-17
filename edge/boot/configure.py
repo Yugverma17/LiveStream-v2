@@ -37,6 +37,8 @@ class Paths:
         self.env = os.path.join(self.etc, "edge.env")
         self.cameras = os.path.join(self.etc, "cameras.json")
         self.mediamtx = os.path.join(self.etc, "mediamtx.yml")
+        # the IP this server configured itself with; the control API reports it to the admin room
+        self.public_ip = os.path.join(root or "/", "var", "lib", "agrocast", "public_ip")
 
 
 # ------------------------------------------------------------------ files
@@ -147,6 +149,7 @@ def boot(paths, systemctl="systemctl", template_path=TEMPLATE):
     ip = public_ip()
     write_atomic(paths.mediamtx, render_mediamtx(template, ip, env.get("AGROCAST_PUBLISH_PASS")), mode=0o640)
     give_group(paths.mediamtx, "agrocast")         # mediamtx runs as user agrocast, not root
+    write_atomic(paths.public_ip, ip + "\n")
     print(f"[boot] mediamtx configured for public IP {ip}")
     if systemctl:
         start, stop = worker_plan(env, running_workers(systemctl))

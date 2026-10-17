@@ -72,3 +72,13 @@ def test_boot_renders_mediamtx_from_current_ip(tmp_path, monkeypatch):
     monkeypatch.setenv("AGROCAST_PUBLIC_IP", "7.7.7.7")           # restarted: new IP
     configure.boot(paths, systemctl="")
     assert "webrtcAdditionalHosts: [7.7.7.7]" in open(paths.mediamtx).read()
+
+
+def test_boot_records_the_ip_for_the_control_api(tmp_path, monkeypatch):
+    from edge.control_api.routes.health_routes import configured_ip
+    paths = configure.Paths(str(tmp_path))
+    configure.write_config(CONFIG, paths)
+    monkeypatch.setenv("AGROCAST_PUBLIC_IP", "3.4.5.6")
+    configure.boot(paths, systemctl="")
+    assert configured_ip(paths.public_ip) == "3.4.5.6"
+    assert configured_ip(str(tmp_path / "missing")) is None

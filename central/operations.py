@@ -56,6 +56,11 @@ class Operations:
             self.registry.log(actor, "publish_edge", rel["version"], "automatic, first deploy")
         return rel
 
+    def _edge_for(self, client_id, actor):
+        """The code version this client's servers should run: its own, else the shared one."""
+        self._current_edge(actor)
+        return self.edge_releases.version_for(self.registry.client(client_id))
+
     def _wait(self, check, what, say):
         deadline = self.clock() + self.wait_timeout_s
         while True:
@@ -122,26 +127,31 @@ class Operations:
     # ------------------------------------------------------------------ deploy
     def deploy(self, server_id, actor, version=None):
         server = self._server(server_id)
-        rel = self.edge_releases.release(version) if version else self._current_edge(actor)
+        rel = self.edge_releases.release(version) if version else self._edge_for(server["client_id"], actor)
         if not rel:
             raise KeyError(f"version {version}")
+        if rel["client_id"] not in (None, server["client_id"]):
+            raise ValueError("that version was made for another client")
         self.registry.log(actor, "deploy", server["client_id"], f"{server['instance_id']} {rel['version']}")
         return self.jobs.submit("deploy", f"{server['client_id']} {server['instance_id']} {rel['version']}",
                                 actor, lambda say: self._deploy(server_id, say, rel["version"]))
 
     def deploy_all(self, actor, client_id=None):
-        rel = self._current_edge(actor)
+        """Every running server (of one client, or all), each with its own client's version."""
+        self._current_edge(actor)
         servers = self.registry.servers(client_id)
         views = self.status.server_views(servers)
-        return [self.deploy(s["id"], actor, rel["version"]) for s in servers if views[s["id"]]["state"] == "running"]
+        return [self.deploy(s["id"], actor) for s in servers if views[s["id"]]["state"] == "running"]
 
     def _deploy(self, server_id, say, version=None):
         server = self._server(server_id)
         view = self.status.server_view(server)
         if view["state"] != "running":
             raise RuntimeError(f"server is {view['state']} - start it first")
-        rel = self.edge_releases.release(version) if version else self.edge_releases.current()
-        say(f"deploying edge {rel['version']} to {server['instance_id']}")
+        rel = (self.edge_releases.release(version) if version
+               else self.edge_releases.version_for(self.registry.client(server["client_id"])))
+        own = " (this client's own version)" if rel["client_id"] else ""
+        say(f"deploying edge {rel['version']}{own} to {server['instance_id']}")
         res = self.commands.run_and_wait(server["instance_id"], self.deploy_script(server, rel),
                                          f"agrocast deploy {rel['version']}", timeout_s=1800,
                                          sleep=self.sleep, clock=self.clock)
