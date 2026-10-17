@@ -1,0 +1,31 @@
+# Secrets never live in this repository. They come from AWS Parameter Store at runtime.
+*.pem
+*.key
+.env
+*.env
+secrets/
+
+# Runtime data
+*.db
+*.db-journal
+*.sqlite
+logs/
+*.log
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+*.egg-info/
+build/
+dist/
+
+# Model weights are downloaded on the server, not committed
+*.pt
+*.pth
+*.onnx
+
+# Launcher build output
+launcher/build/
+launcher/dist/
