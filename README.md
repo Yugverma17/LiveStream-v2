@@ -14,7 +14,8 @@ that can be set up, started and updated from an admin control room.
 | `edge/ai_worker/` | AI worker, one process per camera (was `detection.py`) | done, tested |
 | `edge/control_api/` | per-server control API (was `detection_api.py`) | done, tested |
 | `edge/boot/` | boot script, systemd units, mediamtx config | planned |
-| `rc/gimbal_agent/` | MK15 gimbal agent (was `gimbal_control.py`) | next |
+| `rc/gimbal_agent/` | MK15 gimbal agent (was `gimbal_control.py`) | done, tested |
+| `rc/termux/` | one-line installer and self-updating boot script for the MK15 | done |
 | `central/` | admin control room, registry, discovery, portal + proxy | planned |
 | `launcher/` | one-click OBS streamer for the client's laptop | planned |
 
@@ -61,6 +62,25 @@ existing cameras, settings, presets and sessions carry over.
 
 Run: `python -m edge.control_api` (reads `AGROCAST_API_KEY`, `AGROCAST_DB`).
 
+## The gimbal agent (MK15 remote), module by module
+
+| Module | One job |
+|---|---|
+| `siyi.py` | SIYI packet format, CRC16, payload encoders and reply decoders (no I/O) |
+| `gimbal.py` | the gimbal over UDP; replies are CRC-checked |
+| `config.py` | `~/.agrocast/agent.json`: client, camera and device token, no IP |
+| `discovery.py` | asks central which server to use; falls back to the last good one |
+| `link.py` | HTTP to the server's control API; looks the server up again if it stops answering |
+| `bridge.py` | the 10 Hz loop and its safety rules (manual wins, stale = stop, failsafe stop) |
+| `updater.py` | notices a new version on central; `start-agent.sh` verifies and swaps it |
+
+Set up a remote once, from Termux:
+`curl -fsSL https://livestreamxk.com/api/agent/install.sh | bash -s -- <client> <camera_id> <device_token>`
+(the admin control room will show this line with the values filled in). After that it
+starts at power-on, finds its server by itself and updates itself.
+
+For bench testing without central, put `api_base` and `api_key` in `agent.json` instead.
+
 ## Tests
 
 ```powershell
@@ -69,4 +89,6 @@ Run: `python -m edge.control_api` (reads `AGROCAST_API_KEY`, `AGROCAST_DB`).
 ```
 
 No GPU, drone or network needed. The fault-isolation tests break one feature at a time
-(detector, ReID, follow, encoder) and check that everything else keeps running.
+(detector, ReID, follow, encoder) and check that everything else keeps running. The
+gimbal tests check every packet byte-for-byte against the original `gimbal_control.py`
+(read from the backup folder; skipped if it isn't there).

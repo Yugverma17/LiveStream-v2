@@ -1,0 +1,46 @@
+#!/data/data/com.termux/files/usr/bin/bash
+# Runs at every power-on (Termux:Boot) and keeps the gimbal agent alive and up to date.
+#
+# Each loop: ask central for the latest agent version; if it differs from what's
+# installed, download it, CHECK ITS SHA-256, unpack it next to the current copy and swap
+# atomically. Then run the agent. If the agent exits (update, crash), loop again.
+# Any failure (no network, bad download, wrong checksum) keeps the last good install.
+
+termux-wake-lock 2>/dev/null          # stop Android killing us for power saving
+
+HOME_DIR="$HOME/.agrocast"
+AGENT_DIR="$HOME_DIR/agent"
+CONFIG="$HOME_DIR/agent.json"
+CENTRAL=$(python -c "import json;print(json.load(open('$CONFIG')).get('central_url',''))" 2>/dev/null)
+
+installed_version() { cat "$AGENT_DIR/gimbal_agent/VERSION" 2>/dev/null || echo none; }
+
+try_update() {
+  [ -z "$CENTRAL" ] && return
+  manifest=$(curl -sf --max-time 10 "$CENTRAL/api/agent/manifest") || return
+  version=$(echo "$manifest" | python -c "import sys,json;print(json.load(sys.stdin)['version'])") || return
+  sha=$(echo "$manifest" | python -c "import sys,json;print(json.load(sys.stdin)['sha256'])") || return
+  [ "$version" = "$(installed_version)" ] && return
+
+  echo "[start-agent] updating $(installed_version) -> $version"
+  tmp="$HOME_DIR/agent-$version.tar.gz"
+  curl -sf --max-time 60 -o "$tmp" "$CENTRAL/api/agent/package.tar.gz" || { rm -f "$tmp"; return; }
+  echo "$sha  $tmp" | sha256sum -c --status || { echo "[start-agent] CHECKSUM MISMATCH - keeping current version"; rm -f "$tmp"; return; }
+
+  rm -rf "$AGENT_DIR.new" && mkdir -p "$AGENT_DIR.new"
+  tar -xzf "$tmp" -C "$AGENT_DIR.new" && rm -f "$tmp" || { rm -rf "$AGENT_DIR.new" "$tmp"; return; }
+  rm -rf "$AGENT_DIR.old"
+  [ -d "$AGENT_DIR" ] && mv "$AGENT_DIR" "$AGENT_DIR.old"
+  mv "$AGENT_DIR.new" "$AGENT_DIR"
+  echo "[start-agent] now running $version"
+}
+
+while true; do
+  try_update
+  if [ -d "$AGENT_DIR/gimbal_agent" ]; then
+    (cd "$AGENT_DIR" && AGROCAST_AGENT_CONFIG="$CONFIG" python -m gimbal_agent)
+  else
+    echo "[start-agent] no agent installed yet - retrying"
+  fi
+  sleep 3
+done

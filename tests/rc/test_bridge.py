@@ -1,0 +1,117 @@
+from rc.gimbal_agent.bridge import POLL_INTERVAL, Bridge
+
+from .fakes import FakeApi, FakeGimbal, FakeLink
+
+NOW = 1000.0
+
+
+def cmd(**kw):
+    base = {"pan": 0, "tilt": 0, "zoom": 0, "ts": NOW}
+    base.update(kw)
+    return base
+
+
+def make(*cmds, attitude=None, zoom=None, api=True):
+    g = FakeGimbal(attitude=attitude, zoom=zoom)
+    a = FakeApi(cmds) if api else None
+    return Bridge(g, FakeLink(a)), g, a
+
+
+def speeds(g):
+    return [c[1:] for c in g.named("send_speed")]
+
+
+def test_manual_beats_follow():
+    b, g, _ = make(cmd(pan=20, tilt=-5, follow={"active": True, "ts": NOW, "pan": 40, "tilt": 40}))
+    b.step(NOW)
+    assert speeds(g) == [(20, -5)]
+
+
+def test_fresh_follow_drives_when_no_manual_input():
+    b, g, _ = make(cmd(follow={"active": True, "ts": NOW - 0.5, "pan": 12, "tilt": 3}))
+    b.step(NOW)
+    assert speeds(g) == [(12, 3)]
+
+
+def test_stale_or_inactive_follow_is_ignored():
+    b, g, _ = make(cmd(follow={"active": True, "ts": NOW - 1.5, "pan": 12, "tilt": 3}),
+                   cmd(follow={"active": False, "ts": NOW, "pan": 12, "tilt": 3}),
+                   cmd(follow={"active": True, "pan": 12, "tilt": 3}))          # no ts
+    for _ in range(3):
+        b.step(NOW)
+    assert speeds(g) == [(0, 0)] * 3
+
+
+def test_stale_manual_command_is_zeroed():
+    b, g, _ = make(cmd(pan=30, ts=NOW - 2))
+    b.step(NOW)
+    assert speeds(g) == [(0, 0)]
+
+
+def test_zoom_is_only_sent_when_it_changes():
+    b, g, _ = make(cmd(zoom=1), cmd(zoom=1), cmd(zoom=1), cmd(zoom=0), cmd(zoom=0))
+    for _ in range(5):
+        b.step(NOW)
+    assert g.named("send_zoom") == [("send_zoom", 1), ("send_zoom", 0)]
+
+
+def test_unreachable_api_stops_a_moving_gimbal_once():
+    b, g, a = make(cmd(pan=20))
+    b.step(NOW)                 # moving
+    b.step(NOW + 0.1)           # API gone (queue empty -> None)
+    b.step(NOW + 0.2)
+    assert len(g.named("stop")) == 1
+    assert b.link.reports == [True, False, False]
+
+
+def test_still_gimbal_is_not_spammed_with_stops():
+    b, g, _ = make(cmd())
+    b.step(NOW)
+    b.step(NOW + 0.1)
+    assert g.named("stop") == []
+
+
+def test_no_server_known_means_no_motion_at_all():
+    b, g, _ = make(api=False)
+    b.step(NOW)
+    assert g.calls == []
+
+
+def test_one_shots_are_forwarded():
+    b, g, _ = make(cmd(center=True, focus={"touch_x": 10, "touch_y": 20}, zoom_target=4.5,
+                       attitude_target={"yaw": 30, "pitch": -10}))
+    b.step(NOW)
+    assert g.named("send_center") == [("send_center",)]
+    assert g.named("send_focus") == [("send_focus", 10, 20)]
+    assert g.named("send_absolute_zoom") == [("send_absolute_zoom", 4.5)]
+    assert g.named("send_set_attitude") == [("send_set_attitude", 30, -10)]
+
+
+def test_preset_saves_the_real_angle_not_the_commanded_one():
+    b, g, a = make(cmd(save_preset_request={"preset_id": "p1", "name": "Gate"}),
+                   attitude={"yaw": 12.5, "pitch": -3.0, "roll": 0})
+    b.step(NOW)
+    assert a.presets == [("p1", "Gate", 12.5, -3.0)]
+
+
+def test_preset_not_saved_when_gimbal_does_not_answer():
+    b, g, a = make(cmd(save_preset_request={"preset_id": "p1"}), attitude=None)
+    b.step(NOW)
+    assert a.presets == []
+
+
+def test_readout_runs_at_most_once_a_second():
+    b, g, a = make(*[cmd()] * 12, attitude={"yaw": 1.0, "pitch": 2.0, "roll": 0}, zoom=3.0)
+    for i in range(12):
+        b.step(NOW + i * POLL_INTERVAL)
+    assert a.status == [{"yaw": 1.0, "pitch": 2.0, "zoom": 3.0}] * 2
+
+
+def test_run_survives_a_failing_cycle_and_always_stops_at_the_end():
+    b, g, a = make(cmd(pan=20), RuntimeError("bad json"), cmd())
+    ticks = iter(range(3))
+    clock = iter(NOW + i * 0.1 for i in range(100))
+    b.run(should_stop=lambda: next(ticks, None) is None, clock=lambda: next(clock), sleep=lambda s: None)
+    stops = g.named("stop")
+    assert len(stops) == 2          # failsafe after the failed cycle, then the final stop
+    assert g.calls[-1] == ("stop",)

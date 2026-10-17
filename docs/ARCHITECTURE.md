@@ -129,7 +129,7 @@ no delete permission. Every action is written to an audit log.
 | 0 | Untouched backup of the original; new repository | done |
 | 1 | `ai_worker` split into modules with unit tests; same behaviour as the original | done |
 | 2 | `control_api` (FastAPI + SQLite, per-camera state) | done |
-| 3 | `rc/gimbal_agent` split + discovery | |
+| 3 | `rc/gimbal_agent` split + discovery; Termux installer and self-update | done |
 | 4 | `central`: registry, discovery, portal proxy, admin start/stop/status | |
 | 5 | `central`: new client, deploy, logs (boto3 + SSM) | |
 | 6 | `edge/boot`: golden image, boot script, systemd units | |
@@ -143,6 +143,13 @@ Each is listed in the release notes when it lands:
 - Counts-reset and sessions are **per camera** (the original used one global flag, so with
   two drones only one of them reset).
 - Gimbal replies are **CRC-checked** (the original only checked outgoing packets).
+- The remote finds its server through central and re-checks when the server stops
+  answering (the original had the IP and key written into `gimbal_control.py`).
+- Remote updates are a **versioned package with a SHA-256 check**, swapped only after it
+  is verified, with the previous copy kept (the original downloaded and ran
+  `gimbal_control.py` from the website with no integrity check).
+- A remote whose token is refused by central **stops controlling the gimbal**, even if it
+  remembers an old server.
 - The proxy only forwards to **registered client servers** (the original `proxy.php` would
   forward to any IP).
 - Counts and settings calls moved **off the video loop** (the original ran them on it with a

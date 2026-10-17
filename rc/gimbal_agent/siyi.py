@@ -1,0 +1,158 @@
+"""SIYI gimbal SDK protocol: packets, CRC-16, and the payload for each command.
+
+Pure functions, no network. Packet layout (all multi-byte fields little-endian):
+
+    55 66 | CTRL(1) | LEN(2) | SEQ(2) | CMD_ID(1) | DATA(LEN) | CRC16(2)
+
+CRC-16 here is the XMODEM variant (polynomial 0x1021, initial value 0), computed over
+every byte before it. Output is byte-for-byte identical to the original
+gimbal_control.py (checked in tests/rc/test_siyi_parity.py).
+
+New: `parse_packet` checks the CRC of REPLIES too. The original only protected outgoing
+packets, so a corrupted reply (e.g. an angle readout) was trusted.
+"""
+
+import struct
+
+HEADER = b"\x55\x66"
+CTRL = 0x01
+MIN_PACKET = 10                      # header 2 + ctrl 1 + len 2 + seq 2 + cmd 1 + crc 2
+
+# Command ids, as in SIYI's protocol document
+AUTO_FOCUS = 0x04
+MANUAL_ZOOM = 0x05
+GIMBAL_SPEED = 0x07
+CENTER = 0x08
+ACQUIRE_ATTITUDE = 0x0D
+SET_ATTITUDE = 0x0E
+ABSOLUTE_ZOOM = 0x0F
+CURRENT_ZOOM = 0x18
+
+
+def _make_crc_table(poly=0x1021):
+    table = []
+    for byte in range(256):
+        crc = byte << 8
+        for _ in range(8):
+            crc = ((crc << 1) ^ poly) if crc & 0x8000 else (crc << 1)
+        table.append(crc & 0xFFFF)
+    return table
+
+
+CRC_TABLE = _make_crc_table()
+
+
+def crc16(data: bytes) -> int:
+    crc = 0
+    for byte in data:
+        crc = ((crc << 8) & 0xFF00) ^ CRC_TABLE[((crc >> 8) & 0xFF) ^ byte]
+    return crc & 0xFFFF
+
+
+class Sequencer:
+    """Packet sequence numbers: 0, 1, 2, ... wrapping at 65536."""
+
+    def __init__(self, start=0):
+        self.value = start
+
+    def next(self) -> int:
+        v = self.value
+        self.value = (self.value + 1) % 65536
+        return v
+
+
+def build_packet(cmd_id: int, data: bytes, seq: int) -> bytes:
+    body = HEADER + bytes([CTRL]) + struct.pack("<HH", len(data), seq) + bytes([cmd_id]) + data
+    return body + struct.pack("<H", crc16(body))
+
+
+def parse_packet(raw: bytes, verify_crc: bool = True):
+    """(cmd_id, data) for a well-formed packet, else None."""
+    if len(raw) < MIN_PACKET or raw[:2] != HEADER:
+        return None
+    data_len = int.from_bytes(raw[3:5], "little")
+    end = 8 + data_len
+    if len(raw) < end + 2:
+        return None
+    if verify_crc and int.from_bytes(raw[end:end + 2], "little") != crc16(raw[:end]):
+        return None
+    return raw[7], raw[8:end]
+
+
+# ---------------------------------------------------------------- value encoding
+def i8(v) -> bytes:
+    return int(v).to_bytes(1, "little", signed=True)
+
+
+def u16(v) -> bytes:
+    return max(0, min(65535, int(v))).to_bytes(2, "little", signed=False)
+
+
+def i16(v) -> bytes:
+    return int(v).to_bytes(2, "little", signed=True)
+
+
+def read_i16(b: bytes) -> int:
+    return int.from_bytes(b, "little", signed=True)
+
+
+def clamp(v, lo, hi):
+    return max(lo, min(hi, v))
+
+
+# ---------------------------------------------------------------- payloads
+def speed_payload(yaw_speed, pitch_speed) -> bytes:
+    """Pan/tilt speed, each -100..100."""
+    return i8(clamp(int(yaw_speed), -100, 100)) + i8(clamp(int(pitch_speed), -100, 100))
+
+
+def manual_zoom_payload(direction) -> bytes:
+    """1 = zoom in, -1 = zoom out, 0 = stop."""
+    return i8(clamp(int(direction), -1, 1))
+
+
+def center_payload() -> bytes:
+    return bytes([0x01])
+
+
+def focus_payload(touch_x, touch_y) -> bytes:
+    """Auto-focus at a point: auto_focus=1 + x (u16) + y (u16)."""
+    return bytes([0x01]) + u16(touch_x) + u16(touch_y)
+
+
+def attitude_payload(yaw_deg, pitch_deg) -> bytes:
+    """Absolute angle in tenths of a degree. These bounds are a generous safety net; the
+    gimbal's firmware enforces its real mechanical limits."""
+    return i16(clamp(round(yaw_deg * 10), -1800, 1800)) + i16(clamp(round(pitch_deg * 10), -900, 900))
+
+
+def absolute_zoom_payload(level) -> bytes:
+    """Zoom multiple 1.0-30.0 as whole part + tenths, e.g. 4.5 -> 04 05."""
+    level = clamp(float(level), 1.0, 30.0)
+    whole = int(level)
+    tenths = int(round((level - whole) * 10)) % 10
+    return bytes([whole, tenths])
+
+
+# ---------------------------------------------------------------- reply decoding
+def decode_attitude(data: bytes):
+    """{"yaw","pitch","roll"} in degrees, or None if too short."""
+    if not data or len(data) < 6:
+        return None
+    return {"yaw": read_i16(data[0:2]) / 10.0,
+            "pitch": read_i16(data[2:4]) / 10.0,
+            "roll": read_i16(data[4:6]) / 10.0}
+
+
+def decode_zoom(data: bytes):
+    """Current zoom multiple, or None."""
+    if not data or len(data) < 2:
+        return None
+    return data[0] + data[1] / 10.0
+
+
+def decode_zoom_ack(data: bytes):
+    """The manual-zoom ACK carries the current zoom multiple (u16 / 10)."""
+    if not data or len(data) < 2:
+        return None
+    return read_i16(data[0:2]) / 10.0
