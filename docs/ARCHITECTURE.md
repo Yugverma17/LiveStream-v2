@@ -64,7 +64,7 @@ measured lower latency with streaming and detection on the same machine.
 
 These thresholds are a **starting point, not measured**. The admin shows each server's GPU
 and CPU load so the table can be tuned from real numbers. It lives in
-`central/app/sizing.py`.
+`central/sizing.py`.
 
 ---
 
@@ -74,13 +74,14 @@ and CPU load so the table can be tuned from real numbers. It lives in
 |---|---|---|
 | ai_worker, control_api | `localhost`, same server | never changes |
 | mediamtx WebRTC public IP | `agrocast-boot` asks AWS's instance metadata service for its own public IP | every boot |
-| OBS launcher (laptop) | `GET /api/discover` with the client code + device token | every launch |
-| Gimbal agent (MK15) | the same discovery call | every start, and again whenever the API stops answering |
+| OBS launcher (laptop) | `GET /api/discover/launcher` with the client code + device token | every launch |
+| Gimbal agent (MK15) | `GET /api/discover/remote`, same idea | every start, and again whenever the API stops answering |
 | Client website | the client logs in on central; central looks up their server and proxies | every request |
 | Central → edge | the registry's IP, refreshed from AWS whenever a server starts | on start / status refresh |
 
-Secrets (API keys, device tokens) live in **AWS Systems Manager Parameter Store** and the
-central database, **never in code**. Edge servers read theirs at boot using their IAM role.
+Edge API keys live in **AWS Systems Manager Parameter Store** (`/agrocast/clients/<id>/api_key`,
+SecureString). Device tokens and passwords are stored in central's database **only as
+hashes**. Nothing secret is in code. Edge servers read theirs at boot using their IAM role.
 The browser never sees the edge API key; central adds it when proxying.
 
 ---
@@ -98,6 +99,9 @@ The browser never sees the edge API key; central adds it when proxying.
 | Central (website/admin) down | flights in progress: video, AI, gimbal on the edge | the edge runs without central; the remote keeps its last known server |
 | Network to the remote drops | nothing moves unexpectedly | the remote stops the gimbal after 1 s without fresh commands |
 | A slow API call | the AI video loop | all network calls run on a separate thread with short timeouts |
+| AWS API unreachable | discovery, portal, admin page | central serves the last state/IP it saw, marked `stale`; start/stop answer 503 |
+| One client's server down | every other client | per-server timeouts; admin probes run in parallel |
+| A bad agent update | the remote | SHA-256 checked before it's used; the previous copy is kept; rollback is a click |
 
 Inside each program, the rule is the same: **each module has one job and one interface**,
 and the main loop treats each module's failure as "skip this feature for this frame", not
@@ -117,8 +121,27 @@ and the main loop treats each module's failure as "skip this feature for this fr
 | **Downloads** | OBS launcher (client code built in), remote setup command, portal login | generated from the registry |
 | **Auto-stop** | stop a server after N minutes with no video | central timer |
 
-The central server's IAM role may only act on instances tagged `Project=agrocast`, and has
-no delete permission. Every action is written to an audit log.
+The central server's IAM role (`central/iam-policy.json`) may only start/stop instances
+tagged `agrocast-managed=true`, and has no delete or terminate permission. Every action
+is written to an audit log.
+
+### Central's API (built in phase 4)
+
+| Who | Endpoints | Auth |
+|---|---|---|
+| MK15 remote | `GET /api/discover/remote` | device token (`X-Device-Token`), one per remote, revocable |
+| OBS launcher | `GET /api/discover/launcher` | device token |
+| MK15 updates | `GET /api/agent/manifest`, `/package/<version>.tar.gz`, `/install.sh`, `/start-agent.sh` | public (no secrets in them) |
+| Client website | `POST /api/portal/login`, `GET /session`, `/edge/<server>/<path>`, `POST /video/<camera>/whep` | client password, then a signed cookie |
+| Admin room | `/admin/api/...` (overview, clients, servers, cameras, devices, start/stop, API key, agent publish/rollback, audit) | admin password, then a signed cookie |
+
+Cookies are HttpOnly and SameSite; every non-GET request must also carry
+`X-Requested-With: agrocast`, which another website can't add. Logins are throttled
+after 5 wrong passwords. Admins are created on the server with
+`python -m central create-admin <name>`.
+
+Central runs on the website's machine on `127.0.0.1:8000`; the website's web server
+forwards `/api/` and `/admin/` to it, so it shares the site's HTTPS.
 
 ---
 
@@ -130,7 +153,7 @@ no delete permission. Every action is written to an audit log.
 | 1 | `ai_worker` split into modules with unit tests; same behaviour as the original | done |
 | 2 | `control_api` (FastAPI + SQLite, per-camera state) | done |
 | 3 | `rc/gimbal_agent` split + discovery; Termux installer and self-update | done |
-| 4 | `central`: registry, discovery, portal proxy, admin start/stop/status | |
+| 4 | `central`: registry, discovery, agent releases, portal proxy, admin start/stop/status | done |
 | 5 | `central`: new client, deploy, logs (boto3 + SSM) | |
 | 6 | `edge/boot`: golden image, boot script, systemd units | |
 | 7 | Portal split into modules; admin UI | |
@@ -155,3 +178,7 @@ Each is listed in the release notes when it lands:
 - Counts and settings calls moved **off the video loop** (the original ran them on it with a
   2 s timeout, which could stutter the AI video).
 - No API key or IP in any source file.
+- The client website never sees a server IP or API key: it names a server or camera by
+  id and central fills in the rest (the original typed both into the page).
+- Each remote and launcher has its **own token**, revocable from the admin room (the
+  original shared one key with everything).

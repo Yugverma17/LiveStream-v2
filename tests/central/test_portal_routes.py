@@ -1,0 +1,109 @@
+import pytest
+
+from central.edge_client import EdgeHttp
+from edge.control_api.app import create_app as create_edge_app
+
+from .conftest import H, Central, serve
+
+
+def portal_login(central, client="acme", password=None):
+    return central.http.post("/api/portal/login", headers=H,
+                             json={"client": client, "password": password or f"{client}-portal-pw"})
+
+
+def test_login_and_session_lists_only_own_things(central):
+    central.setup_client()
+    central.setup_client(client="other", camera="cam_x", stream="x")
+    assert central.http.get("/api/portal/session").status_code == 401
+    assert portal_login(central, password="wrong").status_code == 401
+    assert portal_login(central).status_code == 200
+    s = central.http.get("/api/portal/session").json()
+    assert s["client"] == "acme" and [c["camera_id"] for c in s["cameras"]] == ["cam_drone"]
+    assert s["servers"][0]["state"] == "running"
+    assert "ip" not in str(s["servers"]) and "api_key" not in str(s)       # the browser gets neither
+
+
+def test_proxy_adds_key_server_side_and_drops_browser_key(central):
+    ids = central.setup_client()
+    portal_login(central)
+    r = central.http.get(f"/api/portal/edge/{ids['server_id']}/get_cameras", params={"apikey": "leaked"})
+    assert r.status_code == 200 and r.json() == {"ok": True}
+    f = central.edge.forwards[-1]
+    assert (f["port"], f["path"], f["api_key"]) == (5000, "get_cameras", central.secrets.api_key("acme"))
+    assert ("apikey", "leaked") not in f["query"]
+
+
+def test_proxy_refuses_other_clients_servers_and_bad_paths(central):
+    central.setup_client()
+    other = central.setup_client(client="other", camera="cam_x", stream="x")
+    portal_login(central)
+    assert central.http.get(f"/api/portal/edge/{other['server_id']}/get_cameras").status_code == 404
+    assert central.http.get("/api/portal/edge/999/get_cameras").status_code == 404
+    for bad in ("..%2F..%2Fetc", "a.php", "a//b", "x%00"):
+        assert central.http.get(f"/api/portal/edge/1/{bad}").status_code in (400, 404)
+    assert central.edge.forwards == []
+
+
+def test_post_through_proxy_needs_same_site_header(central):
+    ids = central.setup_client()
+    portal_login(central)
+    url = f"/api/portal/edge/{ids['server_id']}/set_config"
+    assert central.http.post(url, json={"conf": 0.4}).status_code == 403
+    r = central.http.post(url, json={"conf": 0.4}, headers=H)
+    assert r.status_code == 200 and central.edge.forwards[-1]["body"] == b'{"conf":0.4}'
+
+
+def test_whep_only_for_own_camera_and_goes_to_8889(central):
+    central.setup_client()
+    central.setup_client(client="other", camera="cam_x", stream="x")
+    portal_login(central)
+    sdp = {**H, "Content-Type": "application/sdp"}
+    r = central.http.post("/api/portal/video/cam_drone/whep", content=b"v=0 offer", headers=sdp)
+    assert r.status_code == 201 and r.text == "v=0 answer" and r.headers["content-type"].startswith("application/sdp")
+    f = central.edge.forwards[-1]
+    assert (f["port"], f["path"], f["body"]) == (8889, "drone/whep", b"v=0 offer")
+    central.http.post("/api/portal/video/cam_drone/whep", params={"ai": 1}, content=b"o", headers=sdp)
+    assert central.edge.forwards[-1]["path"] == "drone_ai/whep"
+    assert central.http.post("/api/portal/video/cam_x/whep", content=b"o", headers=sdp).status_code == 404
+
+
+def test_stopped_server_gives_clear_503(central):
+    ids = central.setup_client()
+    portal_login(central)
+    central.ec2.stop_instances(InstanceIds=[ids["instance_id"]])
+    r = central.http.get(f"/api/portal/edge/{ids['server_id']}/get_cameras")
+    assert r.status_code == 503 and "server is" in r.json()["error"]
+
+
+def test_portal_cookie_is_not_an_admin_cookie(central):
+    central.setup_client()
+    central.http.cookies.clear()
+    portal_login(central)
+    assert central.http.get("/admin/api/overview").status_code == 401
+
+
+def test_against_a_real_edge_control_api(tmp_path, aws):
+    """Central -> real edge control_api over HTTP: the key central adds is the one the
+    edge accepts, and replies come back unchanged."""
+    ec2, ssm = aws
+    from central.cloud import Secrets
+    secrets = Secrets(ssm)
+    key = secrets.ensure_api_key("acme")
+    edge_app = create_edge_app(key, str(tmp_path / "edge.db"), mediamtx_api="http://127.0.0.1:1")
+    base, server = serve(edge_app)
+    port = int(base.rsplit(":", 1)[1])
+    try:
+        c = Central(tmp_path, ec2, ssm, secrets=secrets, edge=EdgeHttp(url_for=lambda ip, p: f"http://127.0.0.1:{port}"))
+        ids = c.setup_client()
+        assert portal_login(c).status_code == 200
+        r = c.http.post(f"/api/portal/edge/{ids['server_id']}/add_camera", headers=H,
+                        json={"name": "Drone 1", "stream": "drone"})
+        assert r.status_code == 200, r.text
+        cams = c.http.get(f"/api/portal/edge/{ids['server_id']}/get_cameras").json()
+        assert any(cam["stream"] == "drone" for cam in cams)
+        # and the admin lights come from the real /status
+        c.login()
+        s = c.http.get("/admin/api/overview").json()["clients"][0]["servers"][0]["edge"]
+        assert s["reachable"] is True and s["version"] == "5.0"
+    finally:
+        server.should_exit = True

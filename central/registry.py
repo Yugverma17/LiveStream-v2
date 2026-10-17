@@ -1,0 +1,248 @@
+"""Central's own records: clients, their servers and cameras, devices, agent releases,
+admins and the audit log. SQLite, every write a transaction.
+
+No secret is stored in the clear: passwords are scrypt hashes, device tokens are SHA-256
+hashes, and edge API keys live in Parameter Store (see cloud.Secrets).
+"""
+
+import os
+import re
+import sqlite3
+import threading
+import time
+
+PLANS = ("live", "ai")
+DEVICE_KINDS = ("remote", "launcher")
+CLIENT_ID = re.compile(r"^[a-z0-9][a-z0-9-]{1,30}$")
+NAME_ID = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
+INSTANCE_ID = re.compile(r"^i-[0-9a-f]{8,17}$")
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS admins (
+    username TEXT PRIMARY KEY, password_hash TEXT NOT NULL, created_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS clients (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL, plan TEXT NOT NULL, cameras INTEGER NOT NULL,
+    portal_password_hash TEXT, created_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS servers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    client_id TEXT NOT NULL REFERENCES clients(id),
+    instance_id TEXT NOT NULL UNIQUE, role TEXT NOT NULL, instance_type TEXT,
+    last_state TEXT, last_ip TEXT, last_seen REAL, created_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS cameras (
+    client_id TEXT NOT NULL REFERENCES clients(id), camera_id TEXT NOT NULL,
+    name TEXT NOT NULL, stream TEXT NOT NULL,
+    server_id INTEGER NOT NULL REFERENCES servers(id),
+    PRIMARY KEY (client_id, camera_id)
+);
+CREATE TABLE IF NOT EXISTS devices (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    client_id TEXT NOT NULL REFERENCES clients(id), camera_id TEXT NOT NULL,
+    kind TEXT NOT NULL, label TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE,
+    created_at REAL NOT NULL, last_seen REAL, revoked_at REAL
+);
+CREATE TABLE IF NOT EXISTS releases (
+    component TEXT NOT NULL, version TEXT NOT NULL, sha256 TEXT NOT NULL, size INTEGER NOT NULL,
+    created_at REAL NOT NULL, created_by TEXT, is_current INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (component, version)
+);
+CREATE TABLE IF NOT EXISTS audit (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, actor TEXT NOT NULL,
+    action TEXT NOT NULL, target TEXT, detail TEXT
+);
+"""
+
+
+class Registry:
+    def __init__(self, path, clock=time.time):
+        if path != ":memory:":
+            os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+        self.clock = clock
+        self._lock = threading.RLock()
+        self._db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
+        self._db.row_factory = sqlite3.Row
+        if path != ":memory:":
+            self._db.execute("PRAGMA journal_mode=WAL")
+        self._db.execute("PRAGMA foreign_keys=ON")
+        self._db.executescript(SCHEMA)
+
+    def _tx(self):
+        return _Transaction(self._db, self._lock)
+
+    def _all(self, sql, args=()):
+        with self._lock:
+            return [dict(r) for r in self._db.execute(sql, args).fetchall()]
+
+    def _one(self, sql, args=()):
+        rows = self._all(sql, args)
+        return rows[0] if rows else None
+
+    # ---------------------------------------------------------------- admins
+    def add_admin(self, username, password_hash):
+        with self._tx() as db:
+            db.execute("INSERT OR REPLACE INTO admins VALUES (?,?,?)", (username, password_hash, self.clock()))
+
+    def admin_password_hash(self, username):
+        row = self._one("SELECT password_hash FROM admins WHERE username=?", (username,))
+        return row["password_hash"] if row else None
+
+    # ---------------------------------------------------------------- clients
+    def create_client(self, client_id, name, plan, cameras):
+        if not CLIENT_ID.match(client_id or ""):
+            raise ValueError("client id: 2-31 lowercase letters, digits or '-'")
+        if plan not in PLANS:
+            raise ValueError(f"plan must be one of {PLANS}")
+        cameras = int(cameras)
+        if not 1 <= cameras <= 50:
+            raise ValueError("cameras must be 1-50")
+        with self._tx() as db:
+            db.execute("INSERT INTO clients (id, name, plan, cameras, created_at) VALUES (?,?,?,?,?)",
+                       (client_id, (name or client_id).strip()[:80], plan, cameras, self.clock()))
+        return self.client(client_id)
+
+    def client(self, client_id):
+        return self._one("SELECT id, name, plan, cameras, created_at, portal_password_hash IS NOT NULL "
+                         "AS has_portal_password FROM clients WHERE id=?", (client_id,))
+
+    def clients(self):
+        return self._all("SELECT id, name, plan, cameras, created_at, portal_password_hash IS NOT NULL "
+                         "AS has_portal_password FROM clients ORDER BY id")
+
+    def set_portal_password(self, client_id, password_hash):
+        with self._tx() as db:
+            if not db.execute("UPDATE clients SET portal_password_hash=? WHERE id=?",
+                              (password_hash, client_id)).rowcount:
+                raise KeyError(client_id)
+
+    def portal_password_hash(self, client_id):
+        row = self._one("SELECT portal_password_hash FROM clients WHERE id=?", (client_id,))
+        return row["portal_password_hash"] if row else None
+
+    # ---------------------------------------------------------------- servers
+    def add_server(self, client_id, instance_id, role, instance_type=None):
+        if not INSTANCE_ID.match(instance_id or ""):
+            raise ValueError("instance id looks like i-0123456789abcdef0")
+        if role not in PLANS:
+            raise ValueError(f"role must be one of {PLANS}")
+        with self._tx() as db:
+            cur = db.execute("INSERT INTO servers (client_id, instance_id, role, instance_type, created_at) "
+                             "VALUES (?,?,?,?,?)", (client_id, instance_id, role, instance_type, self.clock()))
+            server_id = cur.lastrowid
+        return self.server(server_id)
+
+    def server(self, server_id):
+        return self._one("SELECT * FROM servers WHERE id=?", (server_id,))
+
+    def servers(self, client_id=None):
+        if client_id is None:
+            return self._all("SELECT * FROM servers ORDER BY id")
+        return self._all("SELECT * FROM servers WHERE client_id=? ORDER BY id", (client_id,))
+
+    def record_seen(self, instance_id, state, ip, instance_type=None):
+        """Remember the last state and IP AWS reported, for when AWS can't be reached."""
+        with self._tx() as db:
+            db.execute("UPDATE servers SET last_state=?, last_ip=?, last_seen=?, "
+                       "instance_type=COALESCE(?, instance_type) WHERE instance_id=?",
+                       (state, ip, self.clock(), instance_type, instance_id))
+
+    # ---------------------------------------------------------------- cameras
+    def add_camera(self, client_id, camera_id, name, stream, server_id):
+        if not NAME_ID.match(camera_id or "") or not NAME_ID.match(stream or ""):
+            raise ValueError("camera id and stream: letters, digits, '_' or '-'")
+        server = self.server(server_id)
+        if not server or server["client_id"] != client_id:
+            raise ValueError("that server does not belong to this client")
+        with self._tx() as db:
+            db.execute("INSERT OR REPLACE INTO cameras VALUES (?,?,?,?,?)",
+                       (client_id, camera_id, (name or camera_id).strip()[:80], stream, server_id))
+        return self.camera(client_id, camera_id)
+
+    def camera(self, client_id, camera_id):
+        return self._one("SELECT * FROM cameras WHERE client_id=? AND camera_id=?", (client_id, camera_id))
+
+    def cameras(self, client_id):
+        return self._all("SELECT * FROM cameras WHERE client_id=? ORDER BY camera_id", (client_id,))
+
+    # ---------------------------------------------------------------- devices
+    def add_device(self, client_id, camera_id, kind, label, token_hash):
+        if kind not in DEVICE_KINDS:
+            raise ValueError(f"kind must be one of {DEVICE_KINDS}")
+        if not self.camera(client_id, camera_id):
+            raise ValueError("add the camera first")
+        with self._tx() as db:
+            cur = db.execute("INSERT INTO devices (client_id, camera_id, kind, label, token_hash, created_at) "
+                             "VALUES (?,?,?,?,?,?)",
+                             (client_id, camera_id, kind, (label or kind).strip()[:80], token_hash, self.clock()))
+            device_id = cur.lastrowid
+        return self.device(device_id)
+
+    def device(self, device_id):
+        return self._one("SELECT id, client_id, camera_id, kind, label, created_at, last_seen, revoked_at "
+                         "FROM devices WHERE id=?", (device_id,))
+
+    def devices(self, client_id):
+        return self._all("SELECT id, client_id, camera_id, kind, label, created_at, last_seen, revoked_at "
+                         "FROM devices WHERE client_id=? ORDER BY id", (client_id,))
+
+    def device_by_token(self, token_hash):
+        """The active device with this token, or None (unknown or revoked)."""
+        return self._one("SELECT id, client_id, camera_id, kind, label FROM devices "
+                         "WHERE token_hash=? AND revoked_at IS NULL", (token_hash,))
+
+    def touch_device(self, device_id):
+        with self._tx() as db:
+            db.execute("UPDATE devices SET last_seen=? WHERE id=?", (self.clock(), device_id))
+
+    def revoke_device(self, device_id):
+        with self._tx() as db:
+            if not db.execute("UPDATE devices SET revoked_at=? WHERE id=? AND revoked_at IS NULL",
+                              (self.clock(), device_id)).rowcount:
+                raise KeyError(device_id)
+
+    # ---------------------------------------------------------------- releases
+    def add_release(self, component, version, sha256, size, created_by):
+        with self._tx() as db:
+            db.execute("INSERT OR IGNORE INTO releases (component, version, sha256, size, created_at, created_by) "
+                       "VALUES (?,?,?,?,?,?)", (component, version, sha256, size, self.clock(), created_by))
+
+    def set_current_release(self, component, version):
+        with self._tx() as db:
+            if not db.execute("SELECT 1 FROM releases WHERE component=? AND version=?",
+                              (component, version)).fetchone():
+                raise KeyError(version)
+            db.execute("UPDATE releases SET is_current=0 WHERE component=?", (component,))
+            db.execute("UPDATE releases SET is_current=1 WHERE component=? AND version=?", (component, version))
+
+    def current_release(self, component):
+        return self._one("SELECT * FROM releases WHERE component=? AND is_current=1", (component,))
+
+    def releases(self, component):
+        return self._all("SELECT * FROM releases WHERE component=? ORDER BY created_at DESC", (component,))
+
+    # ---------------------------------------------------------------- audit
+    def log(self, actor, action, target=None, detail=None):
+        with self._tx() as db:
+            db.execute("INSERT INTO audit (ts, actor, action, target, detail) VALUES (?,?,?,?,?)",
+                       (self.clock(), actor, action, target, detail))
+
+    def audit(self, limit=100):
+        return self._all("SELECT * FROM audit ORDER BY id DESC LIMIT ?", (int(limit),))
+
+
+class _Transaction:
+    def __init__(self, db, lock):
+        self.db, self.lock = db, lock
+
+    def __enter__(self):
+        self.lock.acquire()
+        self.db.execute("BEGIN IMMEDIATE")
+        return self.db
+
+    def __exit__(self, exc_type, *_):
+        try:
+            self.db.execute("ROLLBACK" if exc_type else "COMMIT")
+        finally:
+            self.lock.release()
+        return False

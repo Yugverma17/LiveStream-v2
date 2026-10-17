@@ -11,7 +11,7 @@ termux-wake-lock 2>/dev/null          # stop Android killing us for power saving
 HOME_DIR="$HOME/.agrocast"
 AGENT_DIR="$HOME_DIR/agent"
 CONFIG="$HOME_DIR/agent.json"
-CENTRAL=$(python -c "import json;print(json.load(open('$CONFIG')).get('central_url',''))" 2>/dev/null)
+CENTRAL=$(python -c "import json,sys;print(json.load(open(sys.argv[1])).get('central_url',''))" "$CONFIG" 2>/dev/null)
 
 installed_version() { cat "$AGENT_DIR/gimbal_agent/VERSION" 2>/dev/null || echo none; }
 
@@ -20,11 +20,13 @@ try_update() {
   manifest=$(curl -sf --max-time 10 "$CENTRAL/api/agent/manifest") || return
   version=$(echo "$manifest" | python -c "import sys,json;print(json.load(sys.stdin)['version'])") || return
   sha=$(echo "$manifest" | python -c "import sys,json;print(json.load(sys.stdin)['sha256'])") || return
+  case "$version" in ""|*[!0-9a-f]*) echo "[start-agent] bad version in manifest"; return;; esac
   [ "$version" = "$(installed_version)" ] && return
 
   echo "[start-agent] updating $(installed_version) -> $version"
   tmp="$HOME_DIR/agent-$version.tar.gz"
-  curl -sf --max-time 60 -o "$tmp" "$CENTRAL/api/agent/package.tar.gz" || { rm -f "$tmp"; return; }
+  # by version, so a publish between the two requests can't mix up file and checksum
+  curl -sf --max-time 60 -o "$tmp" "$CENTRAL/api/agent/package/$version.tar.gz" || { rm -f "$tmp"; return; }
   echo "$sha  $tmp" | sha256sum -c --status || { echo "[start-agent] CHECKSUM MISMATCH - keeping current version"; rm -f "$tmp"; return; }
 
   rm -rf "$AGENT_DIR.new" && mkdir -p "$AGENT_DIR.new"
@@ -34,6 +36,8 @@ try_update() {
   mv "$AGENT_DIR.new" "$AGENT_DIR"
   echo "[start-agent] now running $version"
 }
+
+if [ "$1" = "--update-only" ]; then try_update; exit 0; fi    # used by the tests
 
 while true; do
   try_update

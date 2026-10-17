@@ -1,6 +1,8 @@
-# Everything needed to run the test suite on a laptop (no GPU needed)
+# Everything needed to run the test suite on a laptop (no GPU, no AWS account needed)
 -r edge/requirements-api.txt
+-r central/requirements.txt
 numpy
 opencv-python-headless
 httpx
 pytest
+moto[ec2,ssm]

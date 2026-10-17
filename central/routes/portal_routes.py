@@ -1,0 +1,114 @@
+"""The client website's backend: login, "what do I have", and the proxy to the client's
+own edge server. Replaces proxy.php.
+
+What changes for safety:
+  * the browser never sees an IP or an API key: it names a server or camera by id, and
+    central adds the address and key itself;
+  * a logged-in client can only reach ITS OWN servers (proxy.php forwarded to any IP
+    given to it, for anyone);
+  * video signalling (WHEP) is only forwarded for the client's own camera streams.
+"""
+
+import re
+
+from fastapi import APIRouter, Depends, Request, Response
+from starlette.concurrency import run_in_threadpool
+
+from .. import security
+from ..cloud import CloudError
+from ..deps import client_ip, error, json_object, limited_body, same_site_only
+from ..edge_client import API_PORT, WHEP_PORT, EdgeUnreachable
+
+COOKIE = "agro_portal"
+SESSION_S = 12 * 3600
+SAFE_PATH = re.compile(r"^[A-Za-z0-9_\-]+(/[A-Za-z0-9_\-]+)*$")
+API_TIMEOUT_S = 8
+WHEP_TIMEOUT_S = 12            # WHEP handshakes can take ~10 s (same as proxy.php)
+
+
+def build(registry, status, secrets, edge, signer, throttle, cookie_secure):
+    r = APIRouter(prefix="/api/portal", dependencies=[Depends(same_site_only)])
+
+    def current_client(request: Request):
+        client_id = signer.verify(request.cookies.get(COOKIE), "portal")
+        if not client_id or not registry.client(client_id):
+            error(401, "please log in")
+        return client_id
+
+    @r.post("/login")
+    def login(request: Request, response: Response, data=Depends(json_object)):
+        client_id, password = str(data.get("client", "")), str(data.get("password", ""))
+        key = (client_ip(request), "portal", client_id)
+        if throttle.blocked(key):
+            error(429, "too many attempts, try again in a few minutes")
+        if not security.verify_password(password, registry.portal_password_hash(client_id)):
+            throttle.failed(key)
+            error(401, "wrong client or password")
+        throttle.succeeded(key)
+        response.set_cookie(COOKIE, signer.issue("portal", client_id, SESSION_S), max_age=SESSION_S,
+                            httponly=True, secure=cookie_secure, samesite="lax", path="/api/portal")
+        return {"status": "ok", "client": client_id}
+
+    @r.post("/logout")
+    def logout(response: Response):
+        response.delete_cookie(COOKIE, path="/api/portal")
+        return {"status": "ok"}
+
+    @r.get("/session")
+    def session(client_id=Depends(current_client)):
+        c = registry.client(client_id)
+        servers = registry.servers(client_id)
+        views = status.server_views(servers)
+        return {
+            "client": client_id, "name": c["name"], "plan": c["plan"],
+            "servers": [{"id": s["id"], "role": s["role"], "state": views[s["id"]]["state"]} for s in servers],
+            "cameras": [{"camera_id": cam["camera_id"], "name": cam["name"], "stream": cam["stream"],
+                         "server_id": cam["server_id"]} for cam in registry.cameras(client_id)],
+        }
+
+    def target(client_id, server_id):
+        server = registry.server(server_id)
+        if not server or server["client_id"] != client_id:
+            error(404, "no such server")
+        view = status.server_view(server)
+        if view["state"] != "running" or not view["ip"]:
+            error(503, f"server is {view['state']}")
+        try:
+            key = secrets.api_key(client_id)
+        except CloudError:
+            error(503, "try again shortly")
+        if not key:
+            error(503, "server not configured yet")
+        return view["ip"], key
+
+    def relay(client_id, server_id, method, port, path, query, body, content_type, timeout):
+        # blocking (AWS lookup + HTTP to the edge): always run in the thread pool
+        ip, key = target(client_id, server_id)
+        try:
+            code, ctype, content = edge.forward(method, ip, port, path, query, body, content_type, key, timeout)
+        except EdgeUnreachable:
+            error(502, "cannot reach the server")
+        return Response(content=content, status_code=code, media_type=ctype)
+
+    @r.api_route("/edge/{server_id}/{path:path}", methods=["GET", "POST"])
+    async def edge_api(server_id: int, path: str, request: Request, client_id=Depends(current_client)):
+        if not SAFE_PATH.match(path):
+            error(400, "bad path")
+        body = await limited_body(request) if request.method == "POST" else None
+        return await run_in_threadpool(relay, client_id, server_id, request.method, API_PORT, path,
+                                       [(k, v) for k, v in request.query_params.multi_items()
+                                        if k.lower() != "apikey"],          # never pass a browser's key on
+                                       body,
+                                       request.headers.get("content-type"), API_TIMEOUT_S)
+
+    @r.post("/video/{camera_id}/whep")
+    async def whep(camera_id: str, request: Request, ai: int = 0, client_id=Depends(current_client)):
+        cam = registry.camera(client_id, camera_id)
+        if not cam:
+            error(404, "no such camera")
+        body = await limited_body(request)
+        stream = cam["stream"] + ("_ai" if ai else "")
+        return await run_in_threadpool(relay, client_id, cam["server_id"], "POST", WHEP_PORT, f"{stream}/whep",
+                                       [], body, "application/sdp", WHEP_TIMEOUT_S)
+
+    return r

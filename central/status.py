@@ -1,0 +1,103 @@
+"""Live status for the admin room and for discovery: each server's AWS state and current
+IP, plus what the edge itself reports (video in, AI worker, remote connected).
+
+Fault isolation:
+  * AWS unreachable  -> the last state/IP seen is used, marked "stale": true;
+  * one edge down    -> only its row shows unreachable; probes run in parallel, each
+                        with its own timeout, so a dead server doesn't slow the page;
+  * no API key yet   -> the edge isn't probed; everything else still shows.
+"""
+
+import logging
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+from . import sizing
+from .cloud import CloudError
+
+log = logging.getLogger("status")
+
+
+class StatusService:
+    def __init__(self, registry, fleet, secrets, edge, probe_cache_s=3.0, clock=time.time):
+        self.registry, self.fleet, self.secrets, self.edge = registry, fleet, secrets, edge
+        self.probe_cache_s = probe_cache_s
+        self.clock = clock
+        self._probes = {}                       # server id -> (ts, result)
+        self._lock = threading.Lock()
+        self._pool = ThreadPoolExecutor(max_workers=16, thread_name_prefix="edge-probe")
+
+    # ---------------------------------------------------------------- AWS state
+    def server_views(self, servers):
+        """{server_id: {"state", "ip", "instance_type", "stale"}}."""
+        if not servers:
+            return {}
+        try:
+            live = self.fleet.describe([s["instance_id"] for s in servers])
+        except CloudError as e:
+            log.warning("AWS unreachable, showing last known state: %s", e)
+            return {s["id"]: {"state": s["last_state"] or "unknown", "ip": s["last_ip"],
+                              "instance_type": s["instance_type"], "stale": True} for s in servers}
+        views = {}
+        for s in servers:
+            inst = live[s["instance_id"]]
+            ip = inst.public_ip if inst.state == "running" else None
+            if (inst.state, ip) != (s["last_state"], s["last_ip"]):
+                self.registry.record_seen(s["instance_id"], inst.state, ip, inst.instance_type)
+            views[s["id"]] = {"state": inst.state, "ip": ip,
+                              "instance_type": inst.instance_type or s["instance_type"], "stale": False}
+        return views
+
+    def server_view(self, server):
+        return self.server_views([server])[server["id"]]
+
+    # ---------------------------------------------------------------- edge probes
+    def _probe(self, server_id, ip, client_id):
+        now = self.clock()
+        with self._lock:
+            hit = self._probes.get(server_id)
+            if hit and hit[0] == ip and now - hit[1] < self.probe_cache_s:
+                return hit[2]
+        try:
+            key = self.secrets.api_key(client_id)
+        except CloudError:
+            key = None
+        if not key:
+            result = {"reachable": None, "reason": "no API key yet"}
+        else:
+            st = self.edge.status(ip, key)
+            result = {"reachable": st is not None, **({"version": st.get("version"),
+                                                       "mediamtx_reachable": st.get("mediamtx_reachable"),
+                                                       "cameras": st.get("cameras", [])} if st else {})}
+        with self._lock:
+            self._probes[server_id] = (ip, now, result)
+        return result
+
+    # ---------------------------------------------------------------- overview
+    def overview(self):
+        servers = self.registry.servers()
+        views = self.server_views(servers)
+        jobs = {s["id"]: self._pool.submit(self._probe, s["id"], views[s["id"]]["ip"], s["client_id"])
+                for s in servers if views[s["id"]]["state"] == "running" and views[s["id"]]["ip"]}
+        edge = {}
+        for sid, fut in jobs.items():
+            try:
+                edge[sid] = fut.result(timeout=5)
+            except Exception as e:                 # one bad probe never breaks the page
+                edge[sid] = {"reachable": False, "reason": str(e)}
+
+        clients = []
+        for c in self.registry.clients():
+            mine = [s for s in servers if s["client_id"] == c["id"]]
+            clients.append({
+                **c,
+                "has_portal_password": bool(c["has_portal_password"]),
+                "recommended": sizing.recommend(c["plan"], c["cameras"]),
+                "servers": [{"id": s["id"], "instance_id": s["instance_id"], "role": s["role"],
+                             **views[s["id"]], "edge": edge.get(s["id"])} for s in mine],
+                "cameras": self.registry.cameras(c["id"]),
+                "devices": self.registry.devices(c["id"]),
+            })
+        aws_ok = not any(v["stale"] for v in views.values())
+        return {"time": self.clock(), "aws_reachable": aws_ok, "clients": clients}

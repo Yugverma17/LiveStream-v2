@@ -16,7 +16,7 @@ that can be set up, started and updated from an admin control room.
 | `edge/boot/` | boot script, systemd units, mediamtx config | planned |
 | `rc/gimbal_agent/` | MK15 gimbal agent (was `gimbal_control.py`) | done, tested |
 | `rc/termux/` | one-line installer and self-updating boot script for the MK15 | done |
-| `central/` | admin control room, registry, discovery, portal + proxy | planned |
+| `central/` | registry, discovery, agent updates, portal proxy, admin API | done, tested (admin and portal pages: phase 7) |
 | `launcher/` | one-click OBS streamer for the client's laptop | planned |
 
 ## The AI worker, module by module
@@ -81,6 +81,26 @@ starts at power-on, finds its server by itself and updates itself.
 
 For bench testing without central, put `api_base` and `api_key` in `agent.json` instead.
 
+## Central, module by module
+
+| Module | One job |
+|---|---|
+| `registry.py` | SQLite: clients, servers, cameras, devices, agent releases, admins, audit log |
+| `cloud.py` | all AWS calls: server state/IP, start, stop, tag (EC2); API keys (Parameter Store) |
+| `status.py` | live state + IP per server, edge health lights; last known values if AWS is down |
+| `sizing.py` | plan + camera count -> which server(s) |
+| `security.py` | password hashing, device tokens, signed cookies, login throttling |
+| `releases.py` | reproducible, versioned gimbal agent packages; publish and rollback |
+| `edge_client.py` | HTTP to edge servers, with the API key added server-side |
+| `routes/discover_routes.py` | "where is my server?" for remotes and launchers |
+| `routes/agent_routes.py` | installer, boot script and packages for the MK15 |
+| `routes/portal_routes.py` | client login and the proxy to the client's own server (replaces `proxy.php`) |
+| `routes/admin_routes.py` | the admin control room's actions |
+
+Run: `python -m central` (on the website machine, behind its web server).
+Add an admin: `python -m central create-admin <name>`.
+AWS access comes from the machine's IAM role; the policy it needs is `central/iam-policy.json`.
+
 ## Tests
 
 ```powershell
@@ -88,7 +108,7 @@ For bench testing without central, put `api_base` and `api_key` in `agent.json` 
 .venv\Scripts\python -m pytest
 ```
 
-No GPU, drone or network needed. The fault-isolation tests break one feature at a time
+No GPU, drone, network or AWS account needed (AWS is simulated with moto). The fault-isolation tests break one feature at a time
 (detector, ReID, follow, encoder) and check that everything else keeps running. The
 gimbal tests check every packet byte-for-byte against the original `gimbal_control.py`
 (read from the backup folder; skipped if it isn't there).

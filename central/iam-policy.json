@@ -1,0 +1,34 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "SeeServers",
+      "Effect": "Allow",
+      "Action": ["ec2:DescribeInstances", "ec2:DescribeTags"],
+      "Resource": "*"
+    },
+    {
+      "Sid": "StartStopOnlyAgrocastServers",
+      "Effect": "Allow",
+      "Action": ["ec2:StartInstances", "ec2:StopInstances"],
+      "Resource": "arn:aws:ec2:ap-south-1:*:instance/*",
+      "Condition": {"StringEquals": {"aws:ResourceTag/agrocast-managed": "true"}}
+    },
+    {
+      "Sid": "TagServersWhenAttached",
+      "Effect": "Allow",
+      "Action": "ec2:CreateTags",
+      "Resource": "arn:aws:ec2:ap-south-1:*:instance/*",
+      "Condition": {
+        "StringEquals": {"aws:RequestTag/agrocast-managed": "true"},
+        "ForAllValues:StringEquals": {"aws:TagKeys": ["agrocast-managed", "agrocast-client", "agrocast-role", "Name"]}
+      }
+    },
+    {
+      "Sid": "EdgeApiKeys",
+      "Effect": "Allow",
+      "Action": ["ssm:GetParameter", "ssm:PutParameter"],
+      "Resource": "arn:aws:ssm:ap-south-1:*:parameter/agrocast/clients/*"
+    }
+  ]
+}
