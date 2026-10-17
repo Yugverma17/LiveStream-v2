@@ -1,0 +1,55 @@
+# mediamtx configuration, rendered by edge/boot/configure.py at every boot.
+# Do not edit on the server: it is rewritten with the current public IP each boot.
+# Written for mediamtx v1.9 (pinned in build-image.sh).
+
+logLevel: info
+
+# Status API for the control API's "is video arriving?" lights. Local only.
+api: yes
+apiAddress: 127.0.0.1:9997
+metrics: no
+pprof: no
+playback: no
+
+# OBS on the client's laptop pushes RTMP; the AI worker reads RTSP locally.
+rtmp: yes
+rtmpAddress: :1935
+rtsp: yes
+rtspAddress: :8554
+hls: no
+srt: no
+
+# Browsers watch over WebRTC (WHEP). Media goes straight to this IP.
+webrtc: yes
+webrtcAddress: :8889
+webrtcLocalUDPAddress: :8189
+webrtcAdditionalHosts: [__PUBLIC_IP__]
+webrtcAllowOrigin: '*'
+
+authMethod: internal
+authInternalUsers:
+  # programs on this server: the AI worker (reads the feed, publishes <stream>_ai) and
+  # the control API's status check
+  - user: any
+    pass:
+    ips: ['127.0.0.1', '::1']
+    permissions:
+      - action: publish
+      - action: read
+      - action: api
+  # OBS: stream key "<stream>?user=publisher&pass=<password>" (the launcher fills it in).
+  # The original accepted video from anyone who knew the IP.
+  - user: publisher
+    pass: __PUBLISH_PASS__
+    ips: []
+    permissions:
+      - action: publish
+  # viewers (the client website, signalling through central)
+  - user: any
+    pass:
+    ips: []
+    permissions:
+      - action: read
+
+paths:
+  all_others:

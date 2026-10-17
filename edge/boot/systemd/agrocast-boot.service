@@ -1,0 +1,16 @@
+[Unit]
+Description=Agrocast boot: public IP into mediamtx, start AI workers
+After=network-online.target
+Wants=network-online.target
+Before=mediamtx.service agrocast-api.service
+ConditionPathExists=/etc/agrocast/release.env
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+EnvironmentFile=/etc/agrocast/release.env
+WorkingDirectory=/var/lib/agrocast
+ExecStart=/opt/agrocast/python -m edge.boot.configure boot
+
+[Install]
+WantedBy=multi-user.target

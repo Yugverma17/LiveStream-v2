@@ -1,0 +1,17 @@
+[Unit]
+Description=Agrocast AI worker for stream %i
+After=mediamtx.service agrocast-api.service
+ConditionPathExists=/etc/agrocast/release.env
+
+[Service]
+User=agrocast
+EnvironmentFile=/etc/agrocast/release.env
+EnvironmentFile=/etc/agrocast/edge.env
+# model weights are downloaded into the working directory on first use
+WorkingDirectory=/var/lib/agrocast
+ExecStart=/opt/agrocast/python -m edge.ai_worker --stream %i
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

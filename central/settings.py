@@ -3,19 +3,24 @@ the machine's IAM role, edge API keys live in Parameter Store, admin passwords a
 hashed in the database and the session signing key is generated on first start."""
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 @dataclass(frozen=True)
 class CentralSettings:
-    state_dir: str                  # database, agent releases, session key
-    public_url: str                 # what remotes and launchers are told to call
+    state_dir: str                  # database, releases, session key
+    public_url: str                 # what remotes, launchers and edge servers are told to call
     region: str
     agent_source: str               # rc/gimbal_agent, packaged when the admin publishes
     termux_dir: str                 # rc/termux (install.sh, start-agent.sh)
+    edge_source: str = os.path.join(REPO_ROOT, "edge")
+    web_dir: str = os.path.join(REPO_ROOT, "central", "web")
+    launch_templates: dict = field(default_factory=lambda: {"live": "agrocast-edge-live",
+                                                            "ai": "agrocast-edge-ai"})
     cookie_secure: bool = True      # False only for local testing over plain http
+    background: bool = True         # auto-stop timer; tests drive it by hand
     host: str = "127.0.0.1"         # behind the website's reverse proxy
     port: int = 8000
 
@@ -36,6 +41,9 @@ def load(env=None) -> CentralSettings:
         region=env.get("AWS_REGION", "ap-south-1"),
         agent_source=env.get("AGROCAST_AGENT_SOURCE", os.path.join(REPO_ROOT, "rc", "gimbal_agent")),
         termux_dir=env.get("AGROCAST_TERMUX_DIR", os.path.join(REPO_ROOT, "rc", "termux")),
+        launch_templates={"live": env.get("AGROCAST_LT_LIVE", "agrocast-edge-live"),
+                          "ai": env.get("AGROCAST_LT_AI", "agrocast-edge-ai")},
         cookie_secure=env.get("AGROCAST_COOKIE_SECURE", "1") != "0",
+        host=env.get("AGROCAST_CENTRAL_HOST", "127.0.0.1"),
         port=int(env.get("AGROCAST_CENTRAL_PORT", "8000")),
     )

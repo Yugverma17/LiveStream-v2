@@ -10,7 +10,9 @@ only works for the one client and camera it was made for.
     404 camera not registered
 
   GET /api/discover/launcher?client=..&camera=..   X-Device-Token
-    200 {"server_state": "running", "ingest_url": "rtmp://<ip>:1935/<stream>", "stream": ..}
+    200 {"server_state": "running", "server": "rtmp://<ip>:1935/",
+         "stream_key": "<stream>?user=publisher&pass=..", "ingest_url": server + stream_key}
+    (only OBS with this password can send video to the server)
 """
 
 import logging
@@ -62,7 +64,15 @@ def build(registry, status, secrets):
         cam, view = resolve(request, client, camera, "launcher")
         if view["state"] != "running" or not view["ip"]:
             return {"server_state": view["state"], "stream": cam["stream"]}
+        try:
+            password = secrets.publish_password(client)
+        except CloudError:
+            error(503, "try again shortly")
+        if not password:
+            return {"server_state": "not_configured", "stream": cam["stream"]}
+        server = f"rtmp://{view['ip']}:{RTMP_PORT}/"
+        key = f"{cam['stream']}?user=publisher&pass={password}"
         return {"server_state": "running", "stream": cam["stream"], "stale": view["stale"],
-                "ingest_url": f"rtmp://{view['ip']}:{RTMP_PORT}/{cam['stream']}"}
+                "server": server, "stream_key": key, "ingest_url": server + key}
 
     return r

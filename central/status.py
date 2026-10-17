@@ -53,7 +53,7 @@ class StatusService:
         return self.server_views([server])[server["id"]]
 
     # ---------------------------------------------------------------- edge probes
-    def _probe(self, server_id, ip, client_id):
+    def edge_health(self, server_id, ip, client_id):
         now = self.clock()
         with self._lock:
             hit = self._probes.get(server_id)
@@ -78,7 +78,7 @@ class StatusService:
     def overview(self):
         servers = self.registry.servers()
         views = self.server_views(servers)
-        jobs = {s["id"]: self._pool.submit(self._probe, s["id"], views[s["id"]]["ip"], s["client_id"])
+        jobs = {s["id"]: self._pool.submit(self.edge_health, s["id"], views[s["id"]]["ip"], s["client_id"])
                 for s in servers if views[s["id"]]["state"] == "running" and views[s["id"]]["ip"]}
         edge = {}
         for sid, fut in jobs.items():
@@ -95,6 +95,7 @@ class StatusService:
                 "has_portal_password": bool(c["has_portal_password"]),
                 "recommended": sizing.recommend(c["plan"], c["cameras"]),
                 "servers": [{"id": s["id"], "instance_id": s["instance_id"], "role": s["role"],
+                             "deployed_version": s["deployed_version"], "deployed_at": s["deployed_at"],
                              **views[s["id"]], "edge": edge.get(s["id"])} for s in mine],
                 "cameras": self.registry.cameras(c["id"]),
                 "devices": self.registry.devices(c["id"]),

@@ -22,7 +22,8 @@ def test_launcher_gets_rtmp_ingest(central):
     ids = central.setup_client(stream="field1")
     body = ask(central, "launcher", ids["launcher_token"]).json()
     assert body["server_state"] == "running" and body["stream"] == "field1"
-    assert body["ingest_url"].startswith("rtmp://") and body["ingest_url"].endswith(":1935/field1")
+    assert body["server"].startswith("rtmp://") and body["server"].endswith(":1935/")
+    assert body["stream_key"] == f"field1?user=publisher&pass={central.secrets.publish_password('acme')}"
     assert "api_key" not in body                       # a launcher only needs to publish video
 
 

@@ -27,7 +27,7 @@ SESSION_S = 8 * 3600
 MIN_PASSWORD = 10
 
 
-def build(registry, fleet, secrets, status, releases, signer, throttle, settings):
+def build(registry, fleet, secrets, status, releases, edge_releases, ops, signer, throttle, settings):
     r = APIRouter(prefix="/admin/api", dependencies=[Depends(same_site_only)])
 
     def admin(request: Request):
@@ -71,7 +71,10 @@ def build(registry, fleet, secrets, status, releases, signer, throttle, settings
     # ---------------------------------------------------------------- overview
     @r.get("/overview")
     def overview(user=Depends(admin)):
-        return status.overview()
+        edge_rel, agent_rel = edge_releases.current(), releases.current()
+        return {**status.overview(),
+                "releases": {"edge": edge_rel and edge_rel["version"], "gimbal_agent": agent_rel and agent_rel["version"]},
+                "jobs": registry.jobs(15)}
 
     @r.get("/sizing")
     def sizing_(plan: str, cameras: int, user=Depends(admin)):
@@ -94,7 +97,7 @@ def build(registry, fleet, secrets, status, releases, signer, throttle, settings
         instance_id = str(data.get("instance_id", "")).strip()
         role = data.get("role")
         with user_errors():
-            if not INSTANCE_ID.match(instance_id):
+            if not INSTANCE_ID.fullmatch(instance_id):
                 raise ValueError("instance id looks like i-0123456789abcdef0")
             inst = fleet.describe([instance_id])[instance_id]
             if inst.state in ("missing", "terminated", "shutting-down"):
@@ -104,6 +107,7 @@ def build(registry, fleet, secrets, status, releases, signer, throttle, settings
             registry.record_seen(instance_id, inst.state, inst.public_ip if inst.state == "running" else None)
             fleet.tag_for_client(instance_id, client_id, role)
             secrets.ensure_api_key(client_id)           # in Parameter Store, read by the edge at boot
+        secrets.ensure_publish_password(client_id)
         registry.log(user, "attach_server", client_id, instance_id)
         return server
 
@@ -128,6 +132,9 @@ def build(registry, fleet, secrets, status, releases, signer, throttle, settings
         if dev["kind"] == "remote":
             out["install_command"] = (f"curl -fsSL {settings.public_url}/api/agent/install.sh | "
                                       f"bash -s -- {client_id} {dev['camera_id']} {token}")
+        else:                                   # saved next to the launcher as agrocast-launcher.json
+            out["launcher_config"] = {"central_url": settings.public_url, "client": client_id,
+                                      "camera_id": dev["camera_id"], "device_token": token}
         return out
 
     @r.post("/devices/{device_id}/revoke")
@@ -196,6 +203,84 @@ def build(registry, fleet, secrets, status, releases, signer, throttle, settings
         with user_errors():
             releases.set_current(version)
         registry.log(user, "set_agent_version", version)
+        return {"current": version}
+
+    @r.post("/clients/{client_id}/auto-stop")
+    def auto_stop(client_id: str, data=Depends(json_object), user=Depends(admin)):
+        minutes = data.get("minutes")
+        with user_errors():
+            registry.set_auto_stop(client_id, None if minutes in (None, "", 0) else int(minutes))
+        registry.log(user, "set_auto_stop", client_id, str(minutes))
+        return {"auto_stop_minutes": registry.client(client_id)["auto_stop_minutes"]}
+
+    # ---------------------------------------------------------------- provisioning and deploys
+    @r.post("/clients/{client_id}/provision")
+    def provision(client_id: str, data=Depends(json_object), user=Depends(admin)):
+        specs = data.get("servers")
+        if specs is not None:
+            if not isinstance(specs, list) or not all(isinstance(s, dict) for s in specs):
+                error(400, "servers: a list of {instance_type, cameras}")
+            specs = [{"instance_type": str(s.get("instance_type")), "cameras": int(s.get("cameras", 1)),
+                      **({"role": s["role"]} if s.get("role") else {})} for s in specs]
+        with user_errors():
+            return ops.provision(client_id, user, specs)
+
+    @r.post("/servers/{server_id}/deploy")
+    def deploy(server_id: int, data=Depends(json_object), user=Depends(admin)):
+        with user_errors():
+            return {"job": ops.deploy(server_id, user, data.get("version") or None)}
+
+    @r.post("/deploy-all")
+    def deploy_all(data=Depends(json_object), user=Depends(admin)):
+        with user_errors():
+            return {"jobs": ops.deploy_all(user, data.get("client_id") or None)}
+
+    @r.get("/servers/{server_id}/units")
+    def units(server_id: int, user=Depends(admin)):
+        with user_errors():
+            return {"units": ops.units(server_id)}
+
+    @r.get("/servers/{server_id}/logs")
+    def logs(server_id: int, unit: str, lines: int = 200, user=Depends(admin)):
+        with user_errors():
+            return ops.logs(server_id, unit, lines)
+
+    @r.post("/servers/{server_id}/restart")
+    def restart(server_id: int, data=Depends(json_object), user=Depends(admin)):
+        unit = str(data.get("unit", ""))
+        with user_errors():
+            out = ops.restart(server_id, unit)
+        registry.log(user, "restart_service", str(server_id), unit)
+        return out
+
+    @r.get("/jobs")
+    def jobs(user=Depends(admin)):
+        return {"jobs": registry.jobs(50)}
+
+    @r.get("/jobs/{job_id}")
+    def job(job_id: int, user=Depends(admin)):
+        j = registry.job(job_id)
+        if not j:
+            error(404, "no such job")
+        return j
+
+    @r.get("/edge/releases")
+    def edge_list(user=Depends(admin)):
+        return {"releases": edge_releases.list()}
+
+    @r.post("/edge/publish")
+    def edge_publish(user=Depends(admin)):
+        with user_errors():
+            rel = edge_releases.publish(settings.edge_source, user)
+        registry.log(user, "publish_edge", rel["version"])
+        return rel
+
+    @r.post("/edge/current")
+    def edge_current(data=Depends(json_object), user=Depends(admin)):
+        version = str(data.get("version", ""))
+        with user_errors():
+            edge_releases.set_current(version)
+        registry.log(user, "set_edge_version", version)
         return {"current": version}
 
     @r.get("/audit")

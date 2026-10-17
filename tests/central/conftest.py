@@ -12,12 +12,14 @@ from moto import mock_aws
 from central import security
 from central.app import create_app
 from central.cloud import Fleet, Secrets, make_clients
+from central.jobs import Jobs
 from central.registry import Registry
 from central.settings import REPO_ROOT, CentralSettings
 
 REGION = "ap-south-1"
 H = {"X-Requested-With": "agrocast"}          # what the real admin/portal pages send
 ADMIN, ADMIN_PW = "yug", "correct horse battery"
+AMI = "ami-12c6146b"            # one of moto's built-in images (listing them all is slow)
 
 
 @pytest.fixture
@@ -27,12 +29,15 @@ def aws(monkeypatch):
         monkeypatch.setenv(k, v)
     with mock_aws():
         ec2, ssm = make_clients(REGION)
+        ami = AMI
+        for role in ("live", "ai"):
+            ec2.create_launch_template(LaunchTemplateName=f"agrocast-edge-{role}",
+                                       LaunchTemplateData={"ImageId": ami})
         yield ec2, ssm
 
 
 def launch(ec2, instance_type="t3.medium"):
-    ami = ec2.describe_images()["Images"][0]["ImageId"]
-    return ec2.run_instances(ImageId=ami, MinCount=1, MaxCount=1,
+    return ec2.run_instances(ImageId=AMI, MinCount=1, MaxCount=1,
                              InstanceType=instance_type)["Instances"][0]["InstanceId"]
 
 
@@ -60,18 +65,37 @@ class FakeEdge:
         return 200, "application/json", b'{"ok": true}'
 
 
+class FakeCommands:
+    """Stands in for SSM Run Command: records scripts, answers with a scripted result."""
+
+    def __init__(self):
+        self.sent = []
+        self.offline = set()
+        self.reply = {"status": "Success", "stdout": "[deploy] DEPLOYED", "stderr": ""}
+
+    def online(self, instance_id):
+        return instance_id not in self.offline
+
+    def run_and_wait(self, instance_id, script, comment, timeout_s=900, poll_s=3.0, sleep=None, clock=None):
+        self.sent.append({"instance_id": instance_id, "script": script, "comment": comment})
+        return dict(self.reply)
+
+
 class Central:
-    def __init__(self, tmp_path, ec2, ssm, edge=None, fleet=None, secrets=None):
-        self.settings = CentralSettings(state_dir=str(tmp_path / "central"), public_url="https://central.test",
+    def __init__(self, tmp_path, ec2, ssm, edge=None, fleet=None, secrets=None, public_url="https://central.test"):
+        self.settings = CentralSettings(state_dir=str(tmp_path / "central"), public_url=public_url,
                                         region=REGION, agent_source=os.path.join(REPO_ROOT, "rc", "gimbal_agent"),
-                                        termux_dir=os.path.join(REPO_ROOT, "rc", "termux"), cookie_secure=False)
+                                        termux_dir=os.path.join(REPO_ROOT, "rc", "termux"), cookie_secure=False,
+                                        background=False)
         self.ec2, self.ssm = ec2, ssm
         self.registry = Registry(self.settings.db_path)
         self.fleet = fleet or Fleet(ec2, cache_s=0)
         self.secrets = secrets or Secrets(ssm)
+        self.commands = FakeCommands()
         self.edge = edge or FakeEdge()
-        self.app = create_app(self.settings, registry=self.registry, fleet=self.fleet,
-                              secrets=self.secrets, edge=self.edge)
+        self.app = create_app(self.settings, registry=self.registry, fleet=self.fleet, secrets=self.secrets,
+                              commands=self.commands, edge=self.edge, jobs=Jobs(self.registry, run_inline=True),
+                              sleep=lambda s: None)
         self.http = TestClient(self.app, raise_server_exceptions=False)
         self.registry.add_admin(ADMIN, security.hash_password(ADMIN_PW))
 
@@ -104,13 +128,18 @@ def central(tmp_path, aws):
     return Central(tmp_path, *aws)
 
 
-def serve(app):
-    """Run an ASGI app on a free local port in a thread; returns (base_url, server)."""
-    import uvicorn
+def free_port():
     sock = socket.socket()
     sock.bind(("127.0.0.1", 0))
     port = sock.getsockname()[1]
     sock.close()
+    return port
+
+
+def serve(app, port=None):
+    """Run an ASGI app on a local port in a thread; returns (base_url, server)."""
+    import uvicorn
+    port = port or free_port()
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error"))
     threading.Thread(target=server.run, daemon=True).start()
     for _ in range(200):

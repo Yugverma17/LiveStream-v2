@@ -16,6 +16,8 @@ DEVICE_KINDS = ("remote", "launcher")
 CLIENT_ID = re.compile(r"^[a-z0-9][a-z0-9-]{1,30}$")
 NAME_ID = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
 INSTANCE_ID = re.compile(r"^i-[0-9a-f]{8,17}$")
+CLIENT_COLUMNS = ("SELECT id, name, plan, cameras, auto_stop_minutes, created_at, "
+                  "portal_password_hash IS NOT NULL AS has_portal_password ")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS admins (
@@ -23,13 +25,14 @@ CREATE TABLE IF NOT EXISTS admins (
 );
 CREATE TABLE IF NOT EXISTS clients (
     id TEXT PRIMARY KEY, name TEXT NOT NULL, plan TEXT NOT NULL, cameras INTEGER NOT NULL,
-    portal_password_hash TEXT, created_at REAL NOT NULL
+    portal_password_hash TEXT, auto_stop_minutes INTEGER, created_at REAL NOT NULL
 );
 CREATE TABLE IF NOT EXISTS servers (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     client_id TEXT NOT NULL REFERENCES clients(id),
     instance_id TEXT NOT NULL UNIQUE, role TEXT NOT NULL, instance_type TEXT,
-    last_state TEXT, last_ip TEXT, last_seen REAL, created_at REAL NOT NULL
+    last_state TEXT, last_ip TEXT, last_seen REAL, deployed_version TEXT, deployed_at REAL,
+    created_at REAL NOT NULL
 );
 CREATE TABLE IF NOT EXISTS cameras (
     client_id TEXT NOT NULL REFERENCES clients(id), camera_id TEXT NOT NULL,
@@ -47,6 +50,10 @@ CREATE TABLE IF NOT EXISTS releases (
     component TEXT NOT NULL, version TEXT NOT NULL, sha256 TEXT NOT NULL, size INTEGER NOT NULL,
     created_at REAL NOT NULL, created_by TEXT, is_current INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (component, version)
+);
+CREATE TABLE IF NOT EXISTS jobs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, target TEXT, actor TEXT NOT NULL,
+    state TEXT NOT NULL, log TEXT NOT NULL DEFAULT '', created_at REAL NOT NULL, finished_at REAL
 );
 CREATE TABLE IF NOT EXISTS audit (
     id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, actor TEXT NOT NULL,
@@ -67,6 +74,9 @@ class Registry:
             self._db.execute("PRAGMA journal_mode=WAL")
         self._db.execute("PRAGMA foreign_keys=ON")
         self._db.executescript(SCHEMA)
+        # a restart interrupts whatever was running; say so instead of showing "running" forever
+        self._db.execute("UPDATE jobs SET state='interrupted', finished_at=? WHERE state IN ('queued','running')",
+                         (self.clock(),))
 
     def _tx(self):
         return _Transaction(self._db, self._lock)
@@ -90,7 +100,7 @@ class Registry:
 
     # ---------------------------------------------------------------- clients
     def create_client(self, client_id, name, plan, cameras):
-        if not CLIENT_ID.match(client_id or ""):
+        if not CLIENT_ID.fullmatch(client_id or ""):
             raise ValueError("client id: 2-31 lowercase letters, digits or '-'")
         if plan not in PLANS:
             raise ValueError(f"plan must be one of {PLANS}")
@@ -103,12 +113,18 @@ class Registry:
         return self.client(client_id)
 
     def client(self, client_id):
-        return self._one("SELECT id, name, plan, cameras, created_at, portal_password_hash IS NOT NULL "
-                         "AS has_portal_password FROM clients WHERE id=?", (client_id,))
+        return self._one(CLIENT_COLUMNS + "FROM clients WHERE id=?", (client_id,))
 
     def clients(self):
-        return self._all("SELECT id, name, plan, cameras, created_at, portal_password_hash IS NOT NULL "
-                         "AS has_portal_password FROM clients ORDER BY id")
+        return self._all(CLIENT_COLUMNS + "FROM clients ORDER BY id")
+
+    def set_auto_stop(self, client_id, minutes):
+        if minutes is not None and not 5 <= int(minutes) <= 24 * 60:
+            raise ValueError("auto-stop: 5 to 1440 minutes, or off")
+        with self._tx() as db:
+            if not db.execute("UPDATE clients SET auto_stop_minutes=? WHERE id=?",
+                              (None if minutes is None else int(minutes), client_id)).rowcount:
+                raise KeyError(client_id)
 
     def set_portal_password(self, client_id, password_hash):
         with self._tx() as db:
@@ -122,7 +138,7 @@ class Registry:
 
     # ---------------------------------------------------------------- servers
     def add_server(self, client_id, instance_id, role, instance_type=None):
-        if not INSTANCE_ID.match(instance_id or ""):
+        if not INSTANCE_ID.fullmatch(instance_id or ""):
             raise ValueError("instance id looks like i-0123456789abcdef0")
         if role not in PLANS:
             raise ValueError(f"role must be one of {PLANS}")
@@ -147,9 +163,17 @@ class Registry:
                        "instance_type=COALESCE(?, instance_type) WHERE instance_id=?",
                        (state, ip, self.clock(), instance_type, instance_id))
 
+    def record_deployed(self, server_id, version):
+        with self._tx() as db:
+            db.execute("UPDATE servers SET deployed_version=?, deployed_at=? WHERE id=?",
+                       (version, self.clock(), server_id))
+
+    def server_by_instance(self, instance_id):
+        return self._one("SELECT * FROM servers WHERE instance_id=?", (instance_id,))
+
     # ---------------------------------------------------------------- cameras
     def add_camera(self, client_id, camera_id, name, stream, server_id):
-        if not NAME_ID.match(camera_id or "") or not NAME_ID.match(stream or ""):
+        if not NAME_ID.fullmatch(camera_id or "") or not NAME_ID.fullmatch(stream or ""):
             raise ValueError("camera id and stream: letters, digits, '_' or '-'")
         server = self.server(server_id)
         if not server or server["client_id"] != client_id:
@@ -220,6 +244,28 @@ class Registry:
 
     def releases(self, component):
         return self._all("SELECT * FROM releases WHERE component=? ORDER BY created_at DESC", (component,))
+
+    # ---------------------------------------------------------------- jobs
+    def add_job(self, kind, target, actor):
+        with self._tx() as db:
+            return db.execute("INSERT INTO jobs (kind, target, actor, state, created_at) VALUES (?,?,?,?,?)",
+                              (kind, target, actor, "queued", self.clock())).lastrowid
+
+    def job_state(self, job_id, state):
+        with self._tx() as db:
+            db.execute("UPDATE jobs SET state=?, finished_at=CASE WHEN ? IN ('succeeded','failed') "
+                       "THEN ? ELSE finished_at END WHERE id=?", (state, state, self.clock(), job_id))
+
+    def job_log(self, job_id, line):
+        with self._tx() as db:
+            db.execute("UPDATE jobs SET log = substr(log || ? || char(10), -20000) WHERE id=?", (line, job_id))
+
+    def job(self, job_id):
+        return self._one("SELECT * FROM jobs WHERE id=?", (job_id,))
+
+    def jobs(self, limit=50):
+        return self._all("SELECT id, kind, target, actor, state, created_at, finished_at FROM jobs "
+                         "ORDER BY id DESC LIMIT ?", (int(limit),))
 
     # ---------------------------------------------------------------- audit
     def log(self, actor, action, target=None, detail=None):

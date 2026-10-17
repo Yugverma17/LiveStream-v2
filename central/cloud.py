@@ -1,8 +1,10 @@
-"""Everything central asks AWS, behind two small classes so the rest never imports boto3.
+"""Everything central asks AWS, behind small classes so the rest never imports boto3.
 
-Fleet:   which state each EC2 server is in and its current public IP; start; stop; tag.
-Secrets: each client's edge API key, kept in Parameter Store (SecureString), which is
-         also where the edge server reads it at boot. Never in the database or code.
+Fleet:    which state each EC2 server is in and its current public IP; launch from a
+          launch template; start; stop; tag.
+Secrets:  each client's edge API key and video publish password, in Parameter Store
+          (SecureString). Never in the database or code.
+Commands: SSM Run Command on an edge server (deploy, logs, restart). No SSH, no .pem.
 
 Credentials come from the machine's IAM role. Every call has short timeouts; failures
 raise CloudError, which callers turn into "unknown"/"last known" instead of crashing.
@@ -44,6 +46,13 @@ def _wrap(fn, what):
         return fn()
     except (ClientError, BotoCoreError) as e:
         raise CloudError(f"{what}: {e}") from e
+
+
+def client_tags(client_id, role):
+    return [{"Key": MANAGED_TAG, "Value": "true"},
+            {"Key": "agrocast-client", "Value": client_id},
+            {"Key": "agrocast-role", "Value": role},
+            {"Key": "Name", "Value": f"agrocast-{client_id}-{role}"}]
 
 
 class Fleet:
@@ -94,52 +103,126 @@ class Fleet:
         self.forget(instance_id)
 
     def tag_for_client(self, instance_id, client_id, role):
-        _wrap(lambda: self.ec2.create_tags(Resources=[instance_id], Tags=[
-            {"Key": MANAGED_TAG, "Value": "true"},
-            {"Key": "agrocast-client", "Value": client_id},
-            {"Key": "agrocast-role", "Value": role},
-            {"Key": "Name", "Value": f"agrocast-{client_id}-{role}"},
-        ]), f"tag {instance_id}")
+        _wrap(lambda: self.ec2.create_tags(Resources=[instance_id], Tags=client_tags(client_id, role)),
+              f"tag {instance_id}")
+
+    def launch(self, launch_template, instance_type, client_id, role):
+        """A new server from the launch template (golden image, security group, IAM role
+        and IMDSv2 all come from the template). Returns the instance id."""
+        tags = client_tags(client_id, role)
+        r = _wrap(lambda: self.ec2.run_instances(
+            LaunchTemplate={"LaunchTemplateName": launch_template, "Version": "$Default"},
+            InstanceType=instance_type, MinCount=1, MaxCount=1,
+            TagSpecifications=[{"ResourceType": "instance", "Tags": tags},
+                               {"ResourceType": "volume", "Tags": tags}]),
+            f"launch {instance_type} from {launch_template}")
+        return r["Instances"][0]["InstanceId"]
 
 
 class Secrets:
+    """Per-client secrets in Parameter Store: /agrocast/clients/<client>/<name>."""
+
     def __init__(self, ssm, prefix="/agrocast/clients"):
         self.ssm = ssm
         self.prefix = prefix.rstrip("/")
-        self._cache = {}                 # keys don't change unless rotated through here
+        self._cache = {}                 # values don't change unless rotated through here
         self._lock = threading.Lock()
 
-    def parameter_name(self, client_id):
-        return f"{self.prefix}/{client_id}/api_key"
+    def parameter_name(self, client_id, name="api_key"):
+        return f"{self.prefix}/{client_id}/{name}"
 
-    def api_key(self, client_id):
-        """The client's key, or None if it has none yet. Cached after the first read, so
-        a later Parameter Store outage doesn't affect discovery or the portal."""
+    def get(self, client_id, name):
+        """The value, or None if not created yet. Cached after the first read, so a later
+        Parameter Store outage doesn't affect discovery or the portal."""
         with self._lock:
-            if client_id in self._cache:
-                return self._cache[client_id]
+            if (client_id, name) in self._cache:
+                return self._cache[(client_id, name)]
         try:
-            r = self.ssm.get_parameter(Name=self.parameter_name(client_id), WithDecryption=True)
+            r = self.ssm.get_parameter(Name=self.parameter_name(client_id, name), WithDecryption=True)
         except ClientError as e:
             if e.response.get("Error", {}).get("Code") == "ParameterNotFound":
                 return None
-            raise CloudError(f"read api key: {e}") from e
+            raise CloudError(f"read {name}: {e}") from e
         except BotoCoreError as e:
-            raise CloudError(f"read api key: {e}") from e
-        key = r["Parameter"]["Value"]
+            raise CloudError(f"read {name}: {e}") from e
+        value = r["Parameter"]["Value"]
         with self._lock:
-            self._cache[client_id] = key
-        return key
+            self._cache[(client_id, name)] = value
+        return value
+
+    def ensure(self, client_id, name, make):
+        value = self.get(client_id, name)
+        if value:
+            return value
+        value = make()
+        _wrap(lambda: self.ssm.put_parameter(Name=self.parameter_name(client_id, name), Value=value,
+                                             Type="SecureString", Overwrite=False,
+                                             Description=f"Agrocast {name} for {client_id}"),
+              f"store {name}")
+        with self._lock:
+            self._cache[(client_id, name)] = value
+        return value
+
+    # the two secrets every client has
+    def api_key(self, client_id):
+        return self.get(client_id, "api_key")
 
     def ensure_api_key(self, client_id):
-        key = self.api_key(client_id)
-        if key:
-            return key
-        key = security.new_api_key()
-        _wrap(lambda: self.ssm.put_parameter(Name=self.parameter_name(client_id), Value=key,
-                                             Type="SecureString", Overwrite=False,
-                                             Description=f"Agrocast edge API key for {client_id}"),
-              "store api key")
-        with self._lock:
-            self._cache[client_id] = key
-        return key
+        return self.ensure(client_id, "api_key", security.new_api_key)
+
+    def publish_password(self, client_id):
+        return self.get(client_id, "publish_pass")
+
+    def ensure_publish_password(self, client_id):
+        return self.ensure(client_id, "publish_pass", security.new_publish_password)
+
+
+class Commands:
+    """Shell scripts on edge servers through SSM Run Command, as root.
+
+    Never put a secret in a script: command text is kept in SSM's history. Scripts get
+    short-lived signed links to central instead, and fetch what they need themselves.
+    """
+
+    DOCUMENT = "AWS-RunShellScript"
+
+    def __init__(self, ssm):
+        self.ssm = ssm
+
+    def online(self, instance_id):
+        r = _wrap(lambda: self.ssm.describe_instance_information(
+            Filters=[{"Key": "InstanceIds", "Values": [instance_id]}]), "SSM status")
+        info = r.get("InstanceInformationList", [])
+        return bool(info) and info[0].get("PingStatus") == "Online"
+
+    def run(self, instance_id, script, comment, timeout_s=900):
+        r = _wrap(lambda: self.ssm.send_command(
+            DocumentName=self.DOCUMENT, InstanceIds=[instance_id], Comment=comment[:100],
+            Parameters={"commands": [script], "executionTimeout": [str(int(timeout_s))]},
+            TimeoutSeconds=60), f"send command to {instance_id}")
+        return r["Command"]["CommandId"]
+
+    def result(self, command_id, instance_id):
+        """{"status": Pending|InProgress|Success|Failed|..., "stdout", "stderr"}."""
+        try:
+            r = self.ssm.get_command_invocation(CommandId=command_id, InstanceId=instance_id)
+        except ClientError as e:
+            if e.response.get("Error", {}).get("Code") == "InvocationDoesNotExist":
+                return {"status": "Pending", "stdout": "", "stderr": ""}
+            raise CloudError(f"command result: {e}") from e
+        except BotoCoreError as e:
+            raise CloudError(f"command result: {e}") from e
+        return {"status": r.get("Status", "Pending"), "stdout": r.get("StandardOutputContent", ""),
+                "stderr": r.get("StandardErrorContent", "")}
+
+    def run_and_wait(self, instance_id, script, comment, timeout_s=900, poll_s=3.0,
+                     sleep=time.sleep, clock=time.time):
+        command_id = self.run(instance_id, script, comment, timeout_s)
+        deadline = clock() + timeout_s + 60
+        while True:
+            res = self.result(command_id, instance_id)
+            if res["status"] not in ("Pending", "InProgress", "Delayed"):
+                return res
+            if clock() > deadline:
+                return {**res, "status": "TimedOut"}
+            sleep(poll_s)

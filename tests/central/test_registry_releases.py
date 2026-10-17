@@ -33,7 +33,8 @@ def test_client_server_camera_device_lifecycle(reg):
         reg.revoke_device(d["id"])
 
 
-@pytest.mark.parametrize("args", [("Bad Id", "x", "live", 1), ("ok", "x", "gpu", 1), ("ok", "x", "live", 0)])
+@pytest.mark.parametrize("args", [("Bad Id", "x", "live", 1), ("acme\n", "x", "live", 1),
+                                  ("ok", "x", "gpu", 1), ("ok", "x", "live", 0)])
 def test_client_validation(reg, args):
     with pytest.raises(ValueError):
         reg.create_client(*args)

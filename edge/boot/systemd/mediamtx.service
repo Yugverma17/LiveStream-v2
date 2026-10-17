@@ -1,0 +1,14 @@
+[Unit]
+Description=mediamtx video relay (RTMP in, RTSP/WebRTC out)
+After=network-online.target agrocast-boot.service
+Wants=agrocast-boot.service
+ConditionPathExists=/etc/agrocast/mediamtx.yml
+
+[Service]
+User=agrocast
+ExecStart=/usr/local/bin/mediamtx /etc/agrocast/mediamtx.yml
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

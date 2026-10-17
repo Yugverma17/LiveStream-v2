@@ -92,7 +92,7 @@ def build(registry, status, secrets, edge, signer, throttle, cookie_secure):
 
     @r.api_route("/edge/{server_id}/{path:path}", methods=["GET", "POST"])
     async def edge_api(server_id: int, path: str, request: Request, client_id=Depends(current_client)):
-        if not SAFE_PATH.match(path):
+        if not SAFE_PATH.fullmatch(path):
             error(400, "bad path")
         body = await limited_body(request) if request.method == "POST" else None
         return await run_in_threadpool(relay, client_id, server_id, request.method, API_PORT, path,

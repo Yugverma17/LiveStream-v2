@@ -47,6 +47,11 @@ def new_api_key() -> str:
     return "agk_" + secrets.token_urlsafe(32)
 
 
+def new_publish_password() -> str:
+    # goes into an RTMP stream key, so hex only: nothing to escape anywhere
+    return secrets.token_hex(20)
+
+
 def token_hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 

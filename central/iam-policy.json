@@ -15,17 +15,61 @@
       "Condition": {"StringEquals": {"aws:ResourceTag/agrocast-managed": "true"}}
     },
     {
-      "Sid": "TagServersWhenAttached",
+      "Sid": "LaunchOnlyTaggedServers",
+      "Effect": "Allow",
+      "Action": "ec2:RunInstances",
+      "Resource": ["arn:aws:ec2:ap-south-1:*:instance/*", "arn:aws:ec2:ap-south-1:*:volume/*"],
+      "Condition": {"StringEquals": {"aws:RequestTag/agrocast-managed": "true"}}
+    },
+    {
+      "Sid": "LaunchFromTheTemplates",
+      "Effect": "Allow",
+      "Action": "ec2:RunInstances",
+      "Resource": [
+        "arn:aws:ec2:ap-south-1:*:launch-template/*",
+        "arn:aws:ec2:ap-south-1::image/*",
+        "arn:aws:ec2:ap-south-1:*:subnet/*",
+        "arn:aws:ec2:ap-south-1:*:network-interface/*",
+        "arn:aws:ec2:ap-south-1:*:security-group/*"
+      ]
+    },
+    {
+      "Sid": "GiveNewServersTheirRole",
+      "Effect": "Allow",
+      "Action": "iam:PassRole",
+      "Resource": "arn:aws:iam::*:role/agrocast-edge-role"
+    },
+    {
+      "Sid": "TagServers",
       "Effect": "Allow",
       "Action": "ec2:CreateTags",
-      "Resource": "arn:aws:ec2:ap-south-1:*:instance/*",
+      "Resource": ["arn:aws:ec2:ap-south-1:*:instance/*", "arn:aws:ec2:ap-south-1:*:volume/*"],
       "Condition": {
         "StringEquals": {"aws:RequestTag/agrocast-managed": "true"},
         "ForAllValues:StringEquals": {"aws:TagKeys": ["agrocast-managed", "agrocast-client", "agrocast-role", "Name"]}
       }
     },
     {
-      "Sid": "EdgeApiKeys",
+      "Sid": "RunCommandsOnlyOnAgrocastServers",
+      "Effect": "Allow",
+      "Action": "ssm:SendCommand",
+      "Resource": "arn:aws:ec2:ap-south-1:*:instance/*",
+      "Condition": {"StringEquals": {"ssm:resourceTag/agrocast-managed": "true"}}
+    },
+    {
+      "Sid": "RunCommandDocument",
+      "Effect": "Allow",
+      "Action": "ssm:SendCommand",
+      "Resource": "arn:aws:ssm:ap-south-1::document/AWS-RunShellScript"
+    },
+    {
+      "Sid": "CommandResults",
+      "Effect": "Allow",
+      "Action": ["ssm:GetCommandInvocation", "ssm:DescribeInstanceInformation"],
+      "Resource": "*"
+    },
+    {
+      "Sid": "ClientSecrets",
       "Effect": "Allow",
       "Action": ["ssm:GetParameter", "ssm:PutParameter"],
       "Resource": "arn:aws:ssm:ap-south-1:*:parameter/agrocast/clients/*"

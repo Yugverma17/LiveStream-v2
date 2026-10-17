@@ -1,0 +1,16 @@
+[Unit]
+Description=Agrocast control API (settings, gimbal commands, counts)
+After=network-online.target agrocast-boot.service
+ConditionPathExists=/etc/agrocast/release.env
+
+[Service]
+User=agrocast
+EnvironmentFile=/etc/agrocast/release.env
+EnvironmentFile=/etc/agrocast/edge.env
+WorkingDirectory=/var/lib/agrocast
+ExecStart=/opt/agrocast/python -m edge.control_api
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
