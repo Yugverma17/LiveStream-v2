@@ -1,0 +1,19 @@
+[Unit]
+Description=Agrocast central (admin room, client portal, discovery, deploys)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=agrocast-central
+WorkingDirectory=/opt/agrocast-central/livestream
+Environment=AGROCAST_PUBLIC_URL=https://livestreamxk.com
+Environment=AGROCAST_CENTRAL_STATE=/var/lib/agrocast-central
+Environment=AWS_REGION=ap-south-1
+# only if the machine can't use an IAM role (see docs/SETUP.md); the "-" makes it optional
+EnvironmentFile=-/etc/agrocast-central/aws.env
+ExecStart=/opt/agrocast-central/venv/bin/python -m central
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

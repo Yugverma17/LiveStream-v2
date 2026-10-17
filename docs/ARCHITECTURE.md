@@ -81,7 +81,9 @@ and CPU load so the table can be tuned from real numbers. It lives in
 
 Edge API keys live in **AWS Systems Manager Parameter Store** (`/agrocast/clients/<id>/api_key`,
 SecureString). Device tokens and passwords are stored in central's database **only as
-hashes**. Nothing secret is in code. Edge servers read theirs at boot using their IAM role.
+hashes**. Nothing secret is in code. An edge server gets its key during a deploy, through
+a link central signs for that one server for 15 minutes, so edge servers need no AWS
+permissions of their own (only the SSM agent role).
 The browser never sees the edge API key; central adds it when proxying.
 
 ---
@@ -154,10 +156,10 @@ forwards `/api/` and `/admin/` to it, so it shares the site's HTTPS.
 | 2 | `control_api` (FastAPI + SQLite, per-camera state) | done |
 | 3 | `rc/gimbal_agent` split + discovery; Termux installer and self-update | done |
 | 4 | `central`: registry, discovery, agent releases, portal proxy, admin start/stop/status | done |
-| 5 | `central`: new client, deploy, logs (boto3 + SSM) | |
-| 6 | `edge/boot`: golden image, boot script, systemd units | |
-| 7 | Portal split into modules; admin UI | |
-| 8 | OBS launcher | |
+| 5 | `central`: new client, deploy, logs (boto3 + SSM) | done |
+| 6 | `edge/boot`: golden image, boot script, systemd units | done (not yet run on AWS) |
+| 7 | Portal split into modules; admin UI | done (tried in the demo) |
+| 8 | OBS launcher | done (not yet run with OBS) |
 
 ## 7. Behaviour changes from the original (deliberate)
 
@@ -182,3 +184,9 @@ Each is listed in the release notes when it lands:
   id and central fills in the rest (the original typed both into the page).
 - Each remote and launcher has its **own token**, revocable from the admin room (the
   original shared one key with everything).
+- The portal password is checked by central (the original compared it inside the page,
+  where anyone could read it: `const PASSWORD='Agrocast'`).
+- Sending video needs the client's **publish password** (the launcher fills it in); the
+  original mediamtx accepted video from anyone who knew the IP.
+- Server code is updated by central over SSM with a checksum, a health check and an
+  automatic roll back (the original used scp/ssh with the shared .pem key).

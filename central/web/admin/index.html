@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Agrocast Control Room</title>
+<link href="https://fonts.googleapis.com/css2?family=Syne:wght@500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="admin.css">
+</head>
+<body>
+
+<!-- LOGIN -->
+<div id="login" class="screen">
+  <form class="card login-card" id="login-form">
+    <h1>Agrocast Control Room</h1>
+    <p class="dim">Staff only</p>
+    <label>Username<input id="login-user" autocomplete="username" required></label>
+    <label>Password<input id="login-pass" type="password" autocomplete="current-password" required></label>
+    <button class="btn primary" type="submit">Sign in</button>
+    <div class="err" id="login-err"></div>
+  </form>
+</div>
+
+<!-- APP -->
+<div id="app" hidden>
+  <header class="top">
+    <div class="brand">Agrocast <span>Control Room</span></div>
+    <div class="pill" id="aws-pill">AWS …</div>
+    <div class="releases">
+      <span title="Code running on client servers">Edge code <b id="rel-edge">-</b></span>
+      <button class="btn small" onclick="publish('edge')" title="Package the current edge code as a new version">Publish</button>
+      <button class="btn small" onclick="openReleases('edge')">Versions</button>
+      <span title="Code running on MK15 remotes">Remote agent <b id="rel-agent">-</b></span>
+      <button class="btn small" onclick="publish('agent')" title="Remotes pick it up within ~10 s">Publish</button>
+      <button class="btn small" onclick="openReleases('agent')">Versions</button>
+    </div>
+    <div class="me"><span id="me"></span> <button class="btn small ghost" onclick="logout()">Log out</button></div>
+  </header>
+
+  <main>
+    <section class="col-main">
+      <div class="row-between">
+        <h2>Clients</h2>
+        <div>
+          <button class="btn" onclick="deployAll()">Deploy to all running servers</button>
+          <button class="btn primary" onclick="openNewClient()">+ New client</button>
+        </div>
+      </div>
+      <div id="clients"><div class="dim">Loading…</div></div>
+    </section>
+
+    <aside class="col-side">
+      <h2>Jobs</h2>
+      <div id="jobs" class="list"></div>
+      <h2>Activity</h2>
+      <div id="audit" class="list small"></div>
+    </aside>
+  </main>
+</div>
+
+<!-- MODAL (one, reused) -->
+<div id="modal" class="modal-bg" hidden>
+  <div class="card modal">
+    <div class="row-between"><h3 id="modal-title"></h3><button class="btn small ghost" onclick="closeModal()">✕</button></div>
+    <div id="modal-body"></div>
+  </div>
+</div>
+
+<div id="toast" class="toast" hidden></div>
+
+<script src="admin.js"></script>
+</body>
+</html>

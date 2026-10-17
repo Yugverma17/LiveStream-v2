@@ -92,6 +92,7 @@ class StatusService:
             mine = [s for s in servers if s["client_id"] == c["id"]]
             clients.append({
                 **c,
+                "camera_count": c["cameras"],                 # the plan's number; "cameras" is the list
                 "has_portal_password": bool(c["has_portal_password"]),
                 "recommended": sizing.recommend(c["plan"], c["cameras"]),
                 "servers": [{"id": s["id"], "instance_id": s["instance_id"], "role": s["role"],

@@ -29,3 +29,7 @@ dist/
 # Launcher build output
 launcher/build/
 launcher/dist/
+
+# local demo and tool config
+demo-state/
+.claude/

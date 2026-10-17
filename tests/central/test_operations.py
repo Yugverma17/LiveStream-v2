@@ -216,3 +216,21 @@ def test_auto_stop_off_by_default_and_bounded(central):
     assert central.registry.client("acme")["auto_stop_minutes"] is None
     assert central.post("/admin/api/clients/acme/auto-stop", {"minutes": 1}).status_code == 400
     assert central.post("/admin/api/clients/acme/auto-stop", {"minutes": None}).json()["auto_stop_minutes"] is None
+
+
+def test_adding_a_server_later_continues_camera_names(central):
+    new_client(central, "live", 2)
+    central.post("/admin/api/clients/acme/provision")
+    r = central.post("/admin/api/clients/acme/provision", {"servers": [{"instance_type": "t3.medium", "cameras": 2}]})
+    assert r.status_code == 200, r.text
+    streams = sorted(c["stream"] for c in central.registry.cameras("acme"))
+    assert streams == ["drone", "drone2", "drone3", "drone4"]
+    assert central.registry.camera("acme", "cam_drone4")["name"] == "Drone 4"
+    assert len(central.registry.servers("acme")) == 2
+
+
+def test_first_remote_publishes_the_agent_so_it_has_something_to_install(central):
+    central.setup_client()                      # creates a remote device
+    m = central.http.get("/api/agent/manifest")
+    assert m.status_code == 200 and len(m.json()["version"]) == 12
+    assert any(e["action"] == "publish_agent" for e in central.registry.audit(100))

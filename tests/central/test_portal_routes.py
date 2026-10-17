@@ -53,18 +53,19 @@ def test_post_through_proxy_needs_same_site_header(central):
     assert r.status_code == 200 and central.edge.forwards[-1]["body"] == b'{"conf":0.4}'
 
 
-def test_whep_only_for_own_camera_and_goes_to_8889(central):
-    central.setup_client()
-    central.setup_client(client="other", camera="cam_x", stream="x")
+def test_whep_only_to_own_server_and_goes_to_8889(central):
+    ids = central.setup_client()
+    other = central.setup_client(client="other", camera="cam_x", stream="x")
     portal_login(central)
     sdp = {**H, "Content-Type": "application/sdp"}
-    r = central.http.post("/api/portal/video/cam_drone/whep", content=b"v=0 offer", headers=sdp)
+    r = central.http.post(f"/api/portal/video/{ids['server_id']}/drone/whep", content=b"v=0 offer", headers=sdp)
     assert r.status_code == 201 and r.text == "v=0 answer" and r.headers["content-type"].startswith("application/sdp")
     f = central.edge.forwards[-1]
     assert (f["port"], f["path"], f["body"]) == (8889, "drone/whep", b"v=0 offer")
-    central.http.post("/api/portal/video/cam_drone/whep", params={"ai": 1}, content=b"o", headers=sdp)
+    central.http.post(f"/api/portal/video/{ids['server_id']}/drone_ai/whep", content=b"o", headers=sdp)
     assert central.edge.forwards[-1]["path"] == "drone_ai/whep"
-    assert central.http.post("/api/portal/video/cam_x/whep", content=b"o", headers=sdp).status_code == 404
+    assert central.http.post(f"/api/portal/video/{other['server_id']}/x/whep", content=b"o", headers=sdp).status_code == 404
+    assert central.http.post(f"/api/portal/video/{ids['server_id']}/a.b/whep", content=b"o", headers=sdp).status_code == 400
 
 
 def test_stopped_server_gives_clear_503(central):
@@ -107,3 +108,18 @@ def test_against_a_real_edge_control_api(tmp_path, aws):
         assert s["reachable"] is True and s["version"] == "5.0"
     finally:
         server.should_exit = True
+
+
+def test_pages_are_served_and_hold_no_secret_or_old_proxy(central):
+    import re
+    page = central.http.get("/portal/")
+    assert page.status_code == 200 and "Client ID" in page.text
+    scripts = re.findall(r'src="(js/[a-z]+\.js)"', page.text)
+    assert scripts[0] == "js/api.js" and len(scripts) == 10
+    js = "".join(central.http.get(f"/portal/{s}").text for s in scripts)
+    assert "/proxy.php?" not in js and "PASSWORD='" not in js and "apikey=${" not in js
+    assert central.http.get("/portal/css/portal.css").status_code == 200
+    admin = central.http.get("/admin/")
+    assert admin.status_code == 200 and "Control Room" in admin.text
+    assert central.http.get("/admin/admin.js").status_code == 200
+    assert central.http.get("/", follow_redirects=False).headers["location"] == "/portal/"

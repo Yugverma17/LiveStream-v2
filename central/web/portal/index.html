@@ -1,0 +1,307 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Agrocast Analytics — Live Streaming XK</title>
+<link href="https://fonts.googleapis.com/css2?family=Syne:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="css/portal.css">
+</head>
+<body>
+
+<!-- LOGIN -->
+<div id="login-screen">
+  <div class="login-bg"></div>
+  <div class="login-card">
+    <div class="login-logo">
+      <div class="icon"><svg viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-1 14H9V8h2v8zm4 0h-2V8h2v8z"/></svg></div>
+      <h1>Agrocast Analytics Pvt Ltd</h1>
+      <p>Live Streaming XK</p>
+    </div>
+    <div class="login-box">
+      <div style="margin-bottom:16px;">
+        <label class="field-label">Client ID</label>
+        <input class="field-input" type="text" id="client-id" placeholder="e.g. acme" autocomplete="username">
+      </div>
+      <div style="margin-bottom:16px;">
+        <label class="field-label">Password</label>
+        <div class="pw-wrap">
+          <input class="field-input" type="password" id="password" placeholder="Enter password" autocomplete="current-password">
+          <button class="pw-eye" onclick="togglePwd()">👁</button>
+        </div>
+      </div>
+      <button class="login-btn" onclick="doLogin()">Sign in →</button>
+      <div class="login-err" id="login-err">Wrong client ID or password.</div>
+    </div>
+    <p class="login-footer">Agrocast Analytics Pvt Ltd · Authorized access only</p>
+  </div>
+</div>
+
+<!-- RENAME MODAL -->
+<div class="modal-overlay" id="rename-modal">
+  <div class="modal">
+    <h3>Rename Camera</h3>
+    <label class="field-label">Camera Name</label>
+    <input class="field-input" type="text" id="rename-input" placeholder="e.g. Gate Camera">
+    <div class="modal-actions">
+      <button class="modal-cancel" onclick="closeRename()">Cancel</button>
+      <button class="modal-save" onclick="saveRename()">Save</button>
+    </div>
+  </div>
+</div>
+
+<div class="sidebar-overlay" id="sidebar-overlay" onclick="closeSidebar()"></div>
+
+<!-- MAIN APP -->
+<div id="main-app">
+  <header class="app-header">
+    <button class="icon-btn menu-btn" onclick="toggleSidebar()">
+      <svg viewBox="0 0 24 24"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+    </button>
+    <div class="header-logo"><svg viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-1 14H9V8h2v8zm4 0h-2V8h2v8z"/></svg></div>
+    <div class="header-brand">
+      <span class="name">Agrocast Analytics Pvt Ltd</span>
+      <span class="sub">Live Streaming XK</span>
+    </div>
+    <div class="header-spacer"></div>
+    <div class="telemetry">
+      <div class="telem"><span class="telem-k">Cams</span><span class="telem-v" id="telem-cams">0</span></div>
+      <div class="telem"><span class="telem-k">Links</span><span class="telem-v" id="telem-links">0</span></div>
+      <div class="telem"><span class="telem-k">UTC</span><span class="telem-v" id="clock">--:--:--</span></div>
+    </div>
+    <div class="live-pill" id="main-status"><div class="dot"></div><span id="main-status-text">Offline</span></div>
+
+    <button class="logout-btn" onclick="logout()">Sign out</button>
+  </header>
+
+  <div class="app-body">
+    <aside class="sidebar" id="sidebar">
+      <!-- TAB RAIL -->
+      <div class="tab-rail">
+        <button class="tab-btn active" id="tabbtn-connect" onclick="switchTab('connect',this)">
+          <svg viewBox="0 0 24 24"><path d="M5 12.55a11 11 0 0114.08 0M1.42 9a16 16 0 0121.16 0M8.53 16.11a6 6 0 016.95 0M12 20h.01"/></svg>Link
+        </button>
+        <button class="tab-btn" id="tabbtn-detect" onclick="switchTab('detect',this)">
+          <svg viewBox="0 0 24 24"><path d="M3 7V5a2 2 0 012-2h2M17 3h2a2 2 0 012 2v2M21 17v2a2 2 0 01-2 2h-2M7 21H5a2 2 0 01-2-2v-2"/><circle cx="12" cy="12" r="3"/></svg>Detect
+        </button>
+        <button class="tab-btn" id="tabbtn-gimbal" onclick="switchTab('gimbal',this)">
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2"/><line x1="12" y1="3" x2="12" y2="7"/><line x1="12" y1="17" x2="12" y2="21"/><line x1="3" y1="12" x2="7" y2="12"/><line x1="17" y1="12" x2="21" y2="12"/></svg>Gimbal
+        </button>
+        <button class="tab-btn" id="tabbtn-data" onclick="switchTab('data',this)">
+          <svg viewBox="0 0 24 24"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>Data
+        </button>
+      </div>
+
+      <div class="tab-panels">
+      <div class="tab-panel active" id="tab-connect">
+
+      <!-- CONNECTION -->
+      <div class="sidebar-section">
+        <div class="section-hd">Connection <div class="api-dot" id="api-dot"></div></div>
+        <div class="field-group"><label>Client</label><div class="field-input" id="client-name" style="opacity:.85"></div></div>
+        <div class="field-group"><label>Server</label><div class="field-input" id="server-state" style="opacity:.85"></div></div>
+        <button class="connect-btn" onclick="connectAll()">Reconnect All Cameras</button>
+      </div>
+
+      <!-- CAMERA MANAGER -->
+      <div class="sidebar-section">
+        <div class="section-hd">Cameras</div>
+        <div class="camera-list" id="camera-list"></div>
+        <button class="add-cam-btn" onclick="toggleAddCam()">+ Add Camera</button>
+        <div class="add-cam-form" id="add-cam-form">
+          <div class="field-group"><label>Camera Name</label><input type="text" id="cam-name" placeholder="e.g. Gate Camera"></div>
+          <div class="form-row">
+            <div class="field-group"><label>Stream Path</label><input type="text" id="cam-stream" placeholder="gate"></div>
+            <div class="field-group"><label>AI Path</label><input type="text" id="cam-ai" placeholder="gate_ai"></div>
+          </div>
+          <button class="save-cam-btn" onclick="addCamera()">Add Camera</button>
+        </div>
+      </div>
+
+      <!-- THEME -->
+      <div class="sidebar-section">
+        <div class="section-hd">Appearance</div>
+        <div class="theme-toggle" onclick="toggleTheme()">
+          <div class="toggle-track" id="theme-track"></div>
+          <span class="theme-label" id="theme-label">Dark mode</span>
+        </div>
+      </div>
+
+      </div><!-- /tab-connect -->
+      <div class="tab-panel" id="tab-detect">
+
+      <!-- CAMERA CONFIG SELECTOR -->
+      <div class="sidebar-section">
+        <div class="section-hd">Configure Camera</div>
+        <select class="cam-selector" id="config-cam-selector" onchange="onConfigCamChange()">
+          <option value="">No cameras added yet</option>
+        </select>
+
+        <!-- DETECTION CLASSES -->
+        <div style="font-size:10px;font-weight:700;color:var(--muted);letter-spacing:.5px;text-transform:uppercase;margin-bottom:8px;">Detection Classes</div>
+        <div class="classes-search"><input type="text" placeholder="Search classes..." id="cls-search" oninput="filterClasses()"></div>
+        <div class="classes-actions">
+          <button class="cls-action-btn" onclick="selectAllClasses()">Select All</button>
+          <button class="cls-action-btn" onclick="clearAllClasses()">Clear All</button>
+        </div>
+        <div class="classes-list" id="classes-list"></div>
+        <button class="apply-cls-btn" onclick="applyClasses()">Apply Classes →</button>
+
+        <!-- MODEL -->
+        <div style="font-size:10px;font-weight:700;color:var(--muted);letter-spacing:.5px;text-transform:uppercase;margin:12px 0 8px;">YOLO Model</div>
+        <div class="model-options">
+          <label class="model-opt active" id="model-opt-n" onclick="setModel('yolov8n.pt',this)">
+            <input type="radio" name="model" checked>
+            <div class="model-info"><div class="model-name">Fast</div><div class="model-desc">Moving drone, wide area</div></div>
+            <span class="model-badge">n·30fps</span>
+          </label>
+          <label class="model-opt" id="model-opt-s" onclick="setModel('yolov8s.pt',this)">
+            <input type="radio" name="model">
+            <div class="model-info"><div class="model-name">Balanced</div><div class="model-desc">Default, good accuracy</div></div>
+            <span class="model-badge">s·20fps</span>
+          </label>
+          <label class="model-opt" id="model-opt-m" onclick="setModel('yolov8m.pt',this)">
+            <input type="radio" name="model">
+            <div class="model-info"><div class="model-name">Accurate</div><div class="model-desc">Close range, stationary</div></div>
+            <span class="model-badge">m·15fps</span>
+          </label>
+          <label class="model-opt" id="model-opt-x" onclick="setModel('yolov8x.pt',this)">
+            <input type="radio" name="model">
+            <div class="model-info"><div class="model-name">Best</div><div class="model-desc">Maximum accuracy</div></div>
+            <span class="model-badge">x·10fps</span>
+          </label>
+        </div>
+
+        <!-- CONFIDENCE -->
+        <div style="font-size:10px;font-weight:700;color:var(--muted);letter-spacing:.5px;text-transform:uppercase;margin:12px 0 8px;">Confidence</div>
+        <div class="conf-val" id="conf-display">0.25</div>
+        <input type="range" min="0.05" max="0.90" step="0.05" value="0.25" id="conf-slider" oninput="updateConf(this.value)" onchange="pushConf()">
+        <div class="conf-labels"><span>More detections</span><span>More accurate</span></div>
+
+        <!-- AUTO-FOLLOW ON/OFF -->
+        <div style="font-size:10px;font-weight:700;color:var(--muted);letter-spacing:.5px;text-transform:uppercase;margin:14px 0 8px;">Auto-Follow</div>
+        <div class="theme-toggle" onclick="toggleFollowEnabled()">
+          <div class="toggle-track on" id="follow-enabled-track"></div>
+          <span class="theme-label" id="follow-enabled-label">Enabled</span>
+        </div>
+
+        <!-- AUTO-FOLLOW SPEED -->
+        <div style="font-size:10px;font-weight:700;color:var(--muted);letter-spacing:.5px;text-transform:uppercase;margin:14px 0 8px;">Follow Speed</div>
+        <div class="conf-val" id="follow-speed-display">12</div>
+        <input type="range" min="4" max="40" step="1" value="12" id="follow-speed-slider" oninput="updateFollowSpeed(this.value)" onchange="pushFollowSpeed()">
+        <div class="conf-labels"><span>Gentle (won't lose still)</span><span>Fast (tracks runners)</span></div>
+      </div>
+
+      </div><!-- /tab-detect -->
+      <div class="tab-panel" id="tab-gimbal">
+
+      <!-- GIMBAL CONTROL -->
+      <div class="sidebar-section">
+        <div class="section-hd">Gimbal Control</div>
+        <div class="gimbal-pad">
+          <button class="gimbal-btn gp-up" title="Tilt up"
+            onpointerdown="gimbalPress('up',this)" onpointerup="gimbalRelease('up',this)" onpointerleave="gimbalRelease('up',this)" onpointercancel="gimbalRelease('up',this)">
+            <svg viewBox="0 0 24 24"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>
+          </button>
+          <button class="gimbal-btn gp-left" title="Pan left"
+            onpointerdown="gimbalPress('left',this)" onpointerup="gimbalRelease('left',this)" onpointerleave="gimbalRelease('left',this)" onpointercancel="gimbalRelease('left',this)">
+            <svg viewBox="0 0 24 24"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
+          </button>
+          <button class="gimbal-btn gp-center" title="Center gimbal" onclick="gimbalCenter()">
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><line x1="12" y1="2" x2="12" y2="6"/><line x1="12" y1="18" x2="12" y2="22"/><line x1="2" y1="12" x2="6" y2="12"/><line x1="18" y1="12" x2="22" y2="12"/></svg>
+          </button>
+          <button class="gimbal-btn gp-right" title="Pan right"
+            onpointerdown="gimbalPress('right',this)" onpointerup="gimbalRelease('right',this)" onpointerleave="gimbalRelease('right',this)" onpointercancel="gimbalRelease('right',this)">
+            <svg viewBox="0 0 24 24"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
+          </button>
+          <button class="gimbal-btn gp-down" title="Tilt down"
+            onpointerdown="gimbalPress('down',this)" onpointerup="gimbalRelease('down',this)" onpointerleave="gimbalRelease('down',this)" onpointercancel="gimbalRelease('down',this)">
+            <svg viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><polyline points="19 12 12 19 5 12"/></svg>
+          </button>
+        </div>
+        <div class="gimbal-zoom">
+          <button class="gimbal-zoom-btn" title="Zoom out"
+            onpointerdown="gimbalPress('zoomout',this)" onpointerup="gimbalRelease('zoomout',this)" onpointerleave="gimbalRelease('zoomout',this)" onpointercancel="gimbalRelease('zoomout',this)">− Zoom Out</button>
+          <button class="gimbal-zoom-btn" title="Zoom in"
+            onpointerdown="gimbalPress('zoomin',this)" onpointerup="gimbalRelease('zoomin',this)" onpointerleave="gimbalRelease('zoomin',this)" onpointercancel="gimbalRelease('zoomin',this)">+ Zoom In</button>
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-top:10px;">
+          <span style="font-size:10px;font-weight:700;color:var(--muted);letter-spacing:.5px;text-transform:uppercase;">Zoom Level</span>
+          <span style="font-size:13px;font-weight:700;color:var(--g4);font-family:'JetBrains Mono',monospace;" id="gimbal-zoom-readout">1.0x</span>
+        </div>
+        <input type="range" min="1" max="30" step="0.1" value="1" id="gimbal-zoom-slider" oninput="onGimbalZoomSlide(this.value)" onchange="onGimbalZoomCommit(this.value)">
+        <button class="gimbal-zoom-btn" style="width:100%;margin-top:10px;" title="Refocus on center of frame" onclick="gimbalAutoFocus()">◎ Auto Focus</button>
+        <div style="font-size:10px;color:var(--dim);margin-top:6px;line-height:1.4;">Tap the video to focus on that point</div>
+
+        <div style="font-size:10px;font-weight:700;color:var(--muted);letter-spacing:.5px;text-transform:uppercase;margin:14px 0 8px;">Auto-Follow</div>
+        <div style="font-size:10px;color:var(--dim);line-height:1.4;">Click a detected object on the video to make the camera follow it. Move the gimbal manually to release.</div>
+
+        <div style="font-size:10px;font-weight:700;color:var(--muted);letter-spacing:.5px;text-transform:uppercase;margin:14px 0 8px;">Presets</div>
+        <div id="gimbal-presets-list" style="display:flex;flex-direction:column;gap:5px;margin-bottom:8px;">
+          <div style="font-size:11px;color:var(--dim);text-align:center;padding:6px;">No presets saved yet</div>
+        </div>
+        <button class="add-cam-btn" onclick="gimbalSaveCurrentPreset()">+ Save Current Position</button>
+      </div>
+
+      </div><!-- /tab-gimbal -->
+      <div class="tab-panel" id="tab-data">
+
+      <!-- LIVE COUNTS -->
+      <div class="sidebar-section">
+        <div class="section-hd">Live Counts</div>
+        <select class="cam-selector" id="counts-cam-selector" onchange="renderCountsForCamera()" style="margin-bottom:10px;">
+          <option value="all">All Cameras (combined)</option>
+        </select>
+        <div class="counts-grid" id="counts-grid">
+          <div style="font-size:12px;color:var(--dim);text-align:center;padding:10px;">Connect a stream to see counts</div>
+        </div>
+      </div>
+
+      <!-- SESSIONS -->
+      <div class="sidebar-section">
+        <div class="section-hd">Session <span id="session-status-badge" style="font-size:10px;padding:2px 8px;border-radius:100px;background:rgba(64,145,108,.15);color:var(--g4);border:1px solid var(--g3);display:none;">● RECORDING</span></div>
+        <div style="display:flex;gap:6px;margin-bottom:10px;">
+          <button id="start-session-btn" onclick="startSession()" style="flex:1;padding:8px;background:linear-gradient(135deg,var(--g2),var(--g3));color:white;border:none;border-radius:var(--radius-sm);font-family:'Syne',sans-serif;font-size:12px;font-weight:700;cursor:pointer;">▶ Start Session</button>
+          <button id="stop-session-btn" onclick="stopSession()" style="flex:1;padding:8px;background:rgba(230,57,70,.15);border:1px solid var(--red);color:var(--red);border-radius:var(--radius-sm);font-family:'Syne',sans-serif;font-size:12px;font-weight:700;cursor:pointer;display:none;">■ Stop & Save</button>
+        </div>
+        <select class="cam-selector" id="sessions-cam-selector" onchange="renderSessions()" style="margin-bottom:8px;">
+          <option value="all">All Cameras</option>
+        </select>
+        <div class="sessions-wrap"><table class="sessions-table"><thead><tr><th>Camera</th><th>Time</th><th>Model</th></tr></thead><tbody id="sessions-body"><tr><td colspan="3" style="color:var(--dim);text-align:center;padding:10px;">No sessions yet</td></tr></tbody></table></div>
+        <div style="display:flex;gap:6px;margin-top:8px;">
+          <button class="csv-btn" onclick="downloadCSV()" style="flex:2;">↓ Download CSV</button>
+          <button onclick="clearAllSessions()" style="flex:1;padding:7px;background:transparent;border:1px solid var(--border);border-radius:var(--radius-sm);font-family:'Syne',sans-serif;font-size:11px;color:var(--dim);cursor:pointer;">Clear All</button>
+        </div>
+      </div>
+
+      </div><!-- /tab-data -->
+      </div><!-- /tab-panels -->
+    </aside>
+
+    <main class="main-content">
+      <div class="stream-grid g1" id="stream-grid"></div>
+      <div class="controls-bar">
+        <button class="ctrl-btn" onclick="snapshotAll()">
+          <svg viewBox="0 0 24 24"><path d="M23 19a2 2 0 01-2 2H3a2 2 0 01-2-2V8a2 2 0 012-2h4l2-3h6l2 3h4a2 2 0 012 2z"/><circle cx="12" cy="13" r="4"/></svg>Snapshot All
+        </button>
+        <button class="ctrl-btn" onclick="reconnectAll()">
+          <svg viewBox="0 0 24 24"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 102.13-9.36L1 10"/></svg>Reconnect All
+        </button>
+      </div>
+    </main>
+  </div>
+</div>
+
+<!-- Classic scripts, loaded in order, sharing one global scope (as the single file did). -->
+<script src="js/api.js"></script>
+<script src="js/state.js"></script>
+<script src="js/login.js"></script>
+<script src="js/cameras.js"></script>
+<script src="js/config.js"></script>
+<script src="js/gimbal.js"></script>
+<script src="js/follow.js"></script>
+<script src="js/sessions.js"></script>
+<script src="js/manager.js"></script>
+<script src="js/ui.js"></script>
+</body>
+</html>

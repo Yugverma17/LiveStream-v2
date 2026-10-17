@@ -1,5 +1,6 @@
 """python -m central                         run the service (systemd unit: agrocast-central)
 python -m central create-admin <username>  add or reset an admin (asks for the password)
+python -m central demo                     try everything locally on simulated AWS
 """
 
 import getpass
@@ -25,6 +26,9 @@ def create_admin(cfg, username):
 
 
 def main(argv):
+    if len(argv) == 2 and argv[1] == "demo":
+        from .demo import main as demo
+        return demo()
     cfg = settings.load()
     if len(argv) == 3 and argv[1] == "create-admin":
         return create_admin(cfg, argv[2])

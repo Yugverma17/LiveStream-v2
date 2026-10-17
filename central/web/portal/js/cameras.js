@@ -1,0 +1,170 @@
+// ── CAMERAS ──
+async function loadCameras(){
+  try{
+    const r=await portalCameras();
+    if(r.ok){cameras=await r.json();setApiStatus(true);}
+    else{setApiStatus(false);useFallback();}
+  }catch(e){setApiStatus(false);useFallback();}
+  cameras.forEach(c=>{if(!camStreamType[c.id])camStreamType[c.id]='raw';});
+  renderCameraList();
+  renderStreamGrid();
+  updateConfigCamSelector();
+}
+function useFallback(){cameras=[];}
+
+function renderCameraList(){
+  document.getElementById('camera-list').innerHTML=cameras.map(c=>`
+    <div class="camera-item">
+      <div class="cam-health ${streamPCs[c.id]?'live':''}" id="health-${c.id}"></div>
+      <div class="cam-info"><div class="cam-name">${c.name}</div><div class="cam-path">${c.stream}/${c.ai_stream}</div></div>
+      <div class="cam-actions">
+        <button class="cam-btn" onclick="openRename('${c.id}','${c.name}')"><svg viewBox="0 0 24 24"><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"/></svg></button>
+        <button class="cam-btn" onclick="removeCamera('${c.id}')"><svg viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/></svg></button>
+      </div>
+    </div>`).join('');
+}
+
+// ── AUTO GRID ──
+function getGridClass(n){
+  if(n<=1)return'g1';if(n===2)return'g2';if(n===3)return'g3';
+  if(n===4)return'g4';if(n===5)return'g5';if(n===6)return'g6';
+  if(n===7)return'g7';if(n===8)return'g8';if(n===9)return'g9';
+  return'g10';
+}
+
+function renderStreamGrid(){
+  const grid=document.getElementById('stream-grid');
+  if(!cameras.length){
+    grid.className='stream-grid g1';
+    grid.innerHTML=`<div style="display:flex;flex-direction:column;align-items:center;justify-content:center;height:100%;color:var(--dim);gap:12px;">
+      <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M15 10l4.553-2.277A1 1 0 0121 8.68v6.64a1 1 0 01-1.447.894L15 14M3 8a2 2 0 012-2h10a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2V8z"/></svg>
+      <div style="font-size:16px;font-weight:700;">No cameras added</div>
+      <div style="font-size:13px;">Add a camera from the sidebar to get started</div>
+    </div>`;
+    return;
+  }
+  const n=cameras.length||1;
+  grid.className=`stream-grid ${getGridClass(n)}`;
+  grid.innerHTML=cameras.map(c=>{
+    const isAI=camStreamType[c.id]==='ai';
+    return`<div class="stream-card" id="card-${c.id}">
+      <div class="stream-card-header">
+        <div class="stream-card-health" id="card-health-${c.id}"></div>
+        <span class="stream-card-name">${c.name}</span>
+        <div class="stream-type-sel">
+          <button class="stream-type-btn ${!isAI?'active':''}" onclick="switchStream('${c.id}','raw')">Live</button>
+          <button class="stream-type-btn ${isAI?'active':''}" onclick="switchStream('${c.id}','ai')">AI</button>
+        </div>
+        <div class="stream-card-actions">
+          <button class="stream-action" onclick="toggleCamRecord('${c.id}')" id="rec-${c.id}" title="Record"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/></svg></button>
+          <button class="stream-action" onclick="snapshot('${c.id}')" title="Snapshot"><svg viewBox="0 0 24 24"><path d="M23 19a2 2 0 01-2 2H3a2 2 0 01-2-2V8a2 2 0 012-2h4l2-3h6l2 3h4a2 2 0 012 2z"/><circle cx="12" cy="13" r="4"/></svg></button>
+          <button class="stream-action" onclick="toggleOverlay('${c.id}')" id="overlay-${c.id}" title="Toggle Overlay" style="font-size:10px;font-weight:700;color:var(--g4);">OSD</button>
+          <button class="stream-action" onclick="fullscreen('${c.id}')" title="Fullscreen"><svg viewBox="0 0 24 24"><path d="M8 3H5a2 2 0 00-2 2v3m18 0V5a2 2 0 00-2-2h-3m0 18h3a2 2 0 002-2v-3M3 16v3a2 2 0 002 2h3"/></svg></button>
+        </div>
+      </div>
+      <div class="video-wrap">
+        <video id="video-${c.id}" autoplay muted playsinline></video>
+        <div class="detect-overlay" id="detect-overlay-${c.id}"></div>
+        <div class="follow-banner" id="follow-banner-${c.id}"><div class="fb-dot"></div><span class="fb-label">Following</span><button class="fb-stop" onclick="stopFollow('${c.id}')">Stop</button></div>
+        <div class="gimbal-drag-indicator" id="gimbal-drag-${c.id}"><div class="gimbal-drag-thumb"></div></div>
+        <div class="video-offline" id="offline-${c.id}">
+          <svg viewBox="0 0 24 24"><path d="M8.1 13.34l2.83-2.83L3.91 3.5 2.5 4.91l5.6 8.43zm9.07-4.21c1.09.73 1.97 1.7 2.57 2.84l-2 2c-.46-.82-1.07-1.53-1.8-2.09l1.23-2.75z"/></svg>
+          <p id="offline-text-${c.id}">Stream offline</p>
+        </div>
+      </div>
+    </div>`;
+  }).join('');
+  cameras.forEach(c=>connectCamera(c));
+  cameras.forEach(c=>attachGimbalDrag(c.id));
+}
+
+// ── STREAM TYPE ──
+function switchStream(camId,type){
+  camStreamType[camId]=type;
+  const card=document.getElementById('card-'+camId);
+  if(card) card.querySelectorAll('.stream-type-btn').forEach(btn=>{
+    btn.classList.toggle('active',(type==='raw'&&btn.textContent==='Live')||(type==='ai'&&btn.textContent==='AI'));
+  });
+  const cam=cameras.find(c=>c.id===camId);
+  if(cam)connectCamera(cam);
+}
+
+// ── CONNECT ──
+async function connectCamera(cam){
+  const type=camStreamType[cam.id]||'raw';
+  const path=type==='ai'?cam.ai_stream:cam.stream;
+  const url=whepUrl(cam,path);
+  const video=document.getElementById('video-'+cam.id);
+  if(!video)return;
+  if(streamPCs[cam.id]){try{streamPCs[cam.id].close();}catch(e){}delete streamPCs[cam.id];}
+  const offlineText=document.getElementById('offline-text-'+cam.id);
+  if(offlineText){offlineText.textContent='Connecting…';offlineText.classList.add('connecting');}
+  try{
+    const pc=new RTCPeerConnection({iceServers:[
+      {urls:'stun:stun.l.google.com:19302'}
+      // TURN server removed 2026-07-30: pointed at 13.233.127.84, the OLD/original
+      // AWS account's server, which no longer exists post-migration. A dead TURN
+      // candidate can add real ICE-negotiation delay on networks that need relay,
+      // for zero benefit. No TURN is provisioned on the current infra - re-add here
+      // if a coturn instance is stood up on the new streaming server.
+    ]});
+    streamPCs[cam.id]=pc;
+    const ms=new MediaStream();video.srcObject=ms;
+    pc.ontrack=evt=>{ms.addTrack(evt.track);video.play().catch(()=>{});setStreamLive(cam.id,true);};
+    pc.oniceconnectionstatechange=()=>{
+      if(pc.iceConnectionState==='disconnected'||pc.iceConnectionState==='failed'){
+        setStreamLive(cam.id,false);setTimeout(()=>connectCamera(cam),5000);
+      }
+    };
+    pc.addTransceiver('video',{direction:'recvonly'});pc.addTransceiver('audio',{direction:'recvonly'});
+    const offer=await pc.createOffer();await pc.setLocalDescription(offer);
+    await new Promise(res=>{
+      if(pc.iceGatheringState==='complete'){res();return;}
+      pc.onicegatheringstatechange=()=>{if(pc.iceGatheringState==='complete')res();};
+      setTimeout(res,3000);
+    });
+    const resp=await fetch(url,{method:'POST',headers:{'Content-Type':'application/sdp'},body:pc.localDescription.sdp});
+    if(!resp.ok)throw new Error('WHEP '+resp.status);
+    await pc.setRemoteDescription({type:'answer',sdp:await resp.text()});
+  }catch(e){setStreamLive(cam.id,false);setTimeout(()=>connectCamera(cam),6000);}
+}
+
+function setStreamLive(camId,live){
+  const offline=document.getElementById('offline-'+camId);
+  const offlineText=document.getElementById('offline-text-'+camId);
+  const health=document.getElementById('card-health-'+camId);
+  const listH=document.getElementById('health-'+camId);
+  if(offline)offline.style.display=live?'none':'flex';
+  if(offlineText&&!live){offlineText.textContent='Stream offline';offlineText.classList.remove('connecting');}
+  if(health)health.className='stream-card-health'+(live?' live':'');
+  if(listH)listH.className='cam-health'+(live?' live':'');
+  const anyLive=cameras.some(c=>document.getElementById('offline-'+c.id)?.style.display==='none');
+  document.getElementById('main-status-text').textContent=anyLive?'Live':'Offline';
+  document.getElementById('main-status').className='live-pill'+(anyLive?' live':'');
+}
+
+let countInterval=null;let sessionInterval=null;let gimbalStatusInterval=null;let detectionsInterval=null;let followStatusInterval=null;
+function connectAll(){
+  // central knows the server and key; these two only mean "connected" to the code below
+  currentIP='central';
+  currentKey='session';
+  if(PORTAL)document.getElementById('server-state').textContent=serverStateText();
+  cameras=[];
+  loadCameras();
+  loadAllConfigs();
+  // Start polling counts and sessions
+  if(countInterval)clearInterval(countInterval);
+  if(sessionInterval)clearInterval(sessionInterval);
+  if(gimbalStatusInterval)clearInterval(gimbalStatusInterval);
+  if(detectionsInterval)clearInterval(detectionsInterval);
+  if(followStatusInterval)clearInterval(followStatusInterval);
+  countInterval=setInterval(fetchCounts,2000);
+  sessionInterval=setInterval(fetchSessions,10000);
+  gimbalStatusInterval=setInterval(fetchGimbalStatus,1500);
+  detectionsInterval=setInterval(fetchDetections,250);   // clickable box overlay (4Hz)
+  followStatusInterval=setInterval(fetchFollowStatus,1500); // keep the "Following" banner in sync
+  fetchCounts();
+  fetchSessions();
+  checkSessionStatus();
+}
+function reconnectAll(){cameras.forEach(c=>connectCamera(c));}

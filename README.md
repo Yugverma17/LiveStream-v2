@@ -3,6 +3,7 @@
 Live drone video, AI detection and auto-follow, rebuilt as small independent services
 that can be set up, started and updated from an admin control room.
 
+- **Start here to test it: [docs/SETUP.md](docs/SETUP.md)** (demo on your laptop first, then AWS)
 - Design: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - Original code (untouched, read-only): `D:\Projects\Agrocast\LiveStream_original`,
   SHA-256 checksums in `D:\Projects\Agrocast\LiveStream_original_checksums.txt`
@@ -13,11 +14,11 @@ that can be set up, started and updated from an admin control room.
 |---|---|---|
 | `edge/ai_worker/` | AI worker, one process per camera (was `detection.py`) | done, tested |
 | `edge/control_api/` | per-server control API (was `detection_api.py`) | done, tested |
-| `edge/boot/` | boot script, systemd units, mediamtx config | planned |
+| `edge/boot/` | boot config, mediamtx template, systemd units, deploy and image scripts | done, tested |
 | `rc/gimbal_agent/` | MK15 gimbal agent (was `gimbal_control.py`) | done, tested |
 | `rc/termux/` | one-line installer and self-updating boot script for the MK15 | done |
-| `central/` | registry, discovery, agent updates, portal proxy, admin API | done, tested (admin and portal pages: phase 7) |
-| `launcher/` | one-click OBS streamer for the client's laptop | planned |
+| `central/` | admin control room, client portal, registry, discovery, deploys, updates | done, tested |
+| `launcher/` | AgrocastLauncher.exe: one-click OBS streaming for the client's laptop | done, tested |
 
 ## The AI worker, module by module
 
@@ -96,10 +97,34 @@ For bench testing without central, put `api_base` and `api_key` in `agent.json` 
 | `routes/agent_routes.py` | installer, boot script and packages for the MK15 |
 | `routes/portal_routes.py` | client login and the proxy to the client's own server (replaces `proxy.php`) |
 | `routes/admin_routes.py` | the admin control room's actions |
+| `routes/edge_routes.py` | what a server's deploy downloads, through signed 15-minute links |
+| `operations.py` | create servers, deploy, logs, restart (EC2 + SSM Run Command) |
+| `jobs.py` | long actions in the background, each with a state and a log |
+| `autostop.py` | stop idle servers after N minutes (per client, off by default) |
+| `web/admin/` | the control room page |
+| `web/portal/` | the client website, split into files (was `drone_stream_portal.html`) |
+| `demo.py` | `python -m central demo`: everything on a laptop with simulated AWS |
 
 Run: `python -m central` (on the website machine, behind its web server).
 Add an admin: `python -m central create-admin <name>`.
 AWS access comes from the machine's IAM role; the policy it needs is `central/iam-policy.json`.
+
+## Edge server boot, module by module
+
+| File | One job |
+|---|---|
+| `boot/configure.py` | at boot: public IP into mediamtx, one AI worker per camera; during deploy: write config |
+| `boot/mediamtx.yml.tmpl` | mediamtx settings; only OBS with the client's password can publish |
+| `boot/systemd/*.service` | mediamtx, control API, boot step, `agrocast-worker@<stream>` |
+| `boot/deploy.sh` | run by central over SSM: verify, switch, restart, health check, roll back |
+| `boot/build-image.sh` | once, to make the golden server images |
+
+## OBS launcher
+
+`launcher/agrocast_launcher/`: `config.py` (the file from the admin room), `discovery.py`
+(ask central), `obs.py` (profile, scene, start/stop OBS), `core.py` (wait, stream, follow
+IP changes, keep streaming if central is down), `__main__.py` (the small window).
+Build: `powershell -ExecutionPolicy Bypass -File launcher\build.ps1`.
 
 ## Tests
 

@@ -6,7 +6,7 @@ What changes for safety:
     central adds the address and key itself;
   * a logged-in client can only reach ITS OWN servers (proxy.php forwarded to any IP
     given to it, for anyone);
-  * video signalling (WHEP) is only forwarded for the client's own camera streams.
+  * video signalling (WHEP) is only forwarded to the client's own servers.
 """
 
 import re
@@ -21,6 +21,7 @@ from ..edge_client import API_PORT, WHEP_PORT, EdgeUnreachable
 
 COOKIE = "agro_portal"
 SESSION_S = 12 * 3600
+STREAM = re.compile(r"[A-Za-z0-9_\-]{1,40}")
 SAFE_PATH = re.compile(r"^[A-Za-z0-9_\-]+(/[A-Za-z0-9_\-]+)*$")
 API_TIMEOUT_S = 8
 WHEP_TIMEOUT_S = 12            # WHEP handshakes can take ~10 s (same as proxy.php)
@@ -101,14 +102,13 @@ def build(registry, status, secrets, edge, signer, throttle, cookie_secure):
                                        body,
                                        request.headers.get("content-type"), API_TIMEOUT_S)
 
-    @r.post("/video/{camera_id}/whep")
-    async def whep(camera_id: str, request: Request, ai: int = 0, client_id=Depends(current_client)):
-        cam = registry.camera(client_id, camera_id)
-        if not cam:
-            error(404, "no such camera")
+    @r.post("/video/{server_id}/{stream}/whep")
+    async def whep(server_id: int, stream: str, request: Request, client_id=Depends(current_client)):
+        # any stream on the client's OWN server (cameras added from the portal included)
+        if not STREAM.fullmatch(stream):
+            error(400, "bad stream")
         body = await limited_body(request)
-        stream = cam["stream"] + ("_ai" if ai else "")
-        return await run_in_threadpool(relay, client_id, cam["server_id"], "POST", WHEP_PORT, f"{stream}/whep",
+        return await run_in_threadpool(relay, client_id, server_id, "POST", WHEP_PORT, f"{stream}/whep",
                                        [], body, "application/sdp", WHEP_TIMEOUT_S)
 
     return r

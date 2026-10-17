@@ -73,8 +73,9 @@ class Operations:
         client = self.registry.client(client_id)
         if not client:
             raise KeyError(f"client {client_id}")
-        if self.registry.servers(client_id):
-            raise ValueError("this client already has servers")
+        if self.registry.servers(client_id) and not specs:
+            # adding more (or replacing one that failed to launch) needs an explicit size
+            raise ValueError("this client already has servers; give the server size to add another")
         specs = specs or sizing.recommend(client["plan"], client["cameras"])
         for spec in specs:
             if spec["instance_type"] not in ALLOWED_TYPES:
@@ -88,8 +89,11 @@ class Operations:
         self.secrets.ensure_api_key(client_id)
         self.secrets.ensure_publish_password(client_id)
 
-        streams = default_streams(sum(int(s["cameras"]) for s in specs))
-        number = 0
+        # new cameras continue after the existing ones: drone, drone2, ... never reused
+        taken = {c["stream"] for c in self.registry.cameras(client_id)}
+        wanted = sum(int(s["cameras"]) for s in specs)
+        streams = [s for s in default_streams(len(taken) + wanted + 1) if s not in taken][:wanted]
+        number = len(taken)
         out = {"servers": [], "jobs": []}
         for spec in specs:
             iid = self.fleet.launch(self.settings.launch_templates[spec["role"]], spec["instance_type"],
@@ -97,7 +101,7 @@ class Operations:
             server = self.registry.add_server(client_id, iid, spec["role"], spec["instance_type"])
             self.registry.record_seen(iid, "pending", None)
             for _ in range(int(spec["cameras"])):
-                stream, number = streams[number], number + 1
+                stream, number = streams.pop(0), number + 1
                 self.registry.add_camera(client_id, f"cam_{stream}", f"Drone {number}", stream, server["id"])
             self.registry.log(actor, "provision_server", client_id, f"{iid} {spec['instance_type']}")
             job = self.jobs.submit("setup", f"{client_id} {iid}", actor,

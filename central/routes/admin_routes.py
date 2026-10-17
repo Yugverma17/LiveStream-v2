@@ -130,6 +130,10 @@ def build(registry, fleet, secrets, status, releases, edge_releases, ops, signer
         registry.log(user, "add_device", client_id, f"{dev['kind']} #{dev['id']} {dev['camera_id']}")
         out = {**dev, "token": token, "note": "shown once - copy it now"}
         if dev["kind"] == "remote":
+            if not releases.current():                 # the remote would have nothing to install
+                with user_errors():
+                    rel = releases.publish(settings.agent_source, user)
+                registry.log(user, "publish_agent", rel["version"], "automatic, first remote")
             out["install_command"] = (f"curl -fsSL {settings.public_url}/api/agent/install.sh | "
                                       f"bash -s -- {client_id} {dev['camera_id']} {token}")
         else:                                   # saved next to the launcher as agrocast-launcher.json

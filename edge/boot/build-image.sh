@@ -3,8 +3,8 @@
 # Run once per kind, as root, on a fresh instance, then create an AMI from it:
 #
 #   live:  Ubuntu 24.04 LTS (t3.medium)                       sudo bash build-image.sh live
-#   ai:    "Deep Learning Base OSS Nvidia Driver GPU AMI
-#           (Ubuntu 22.04)" with PyTorch (g4dn.xlarge)          sudo bash build-image.sh ai
+#   ai:    "Deep Learning OSS Nvidia Driver AMI GPU PyTorch
+#           (Ubuntu 22.04)" (g4dn.xlarge)                       sudo bash build-image.sh ai
 #
 # The image holds the slow-changing parts only: system packages, mediamtx, Python,
 # a service user and the service definitions. Agrocast's own code is NOT baked in;
