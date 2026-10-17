@@ -1,0 +1,72 @@
+#!/bin/bash
+# Installs (or updates) central on the website machine. Run as root from the unpacked repo:
+#
+#   On your PC (repo folder):  git archive -o agrocast.tar.gz HEAD
+#   Copy it to the website machine (scp, or WinSCP), then on that machine:
+#     mkdir -p /tmp/agrocast && tar -xzf agrocast.tar.gz -C /tmp/agrocast
+#     sudo bash /tmp/agrocast/central/deploy/install_central.sh
+#
+# Safe to run again for an update: code is replaced, the database and keys in
+# /var/lib/agrocast-central are kept. It does NOT edit the web server; it prints what to add.
+set -euo pipefail
+SRC="$(cd "$(dirname "$0")/../.." && pwd)"
+APP=/opt/agrocast-central
+STATE=/var/lib/agrocast-central
+say() { echo "== $*"; }
+
+[ "$(id -u)" = 0 ] || { echo "run with sudo"; exit 1; }
+[ -f "$SRC/central/app.py" ] || { echo "run this from the unpacked repository"; exit 1; }
+[ "$SRC" != "$APP/livestream" ] || { echo "run it from a freshly unpacked copy (e.g. /tmp/agrocast), not the installed one"; exit 1; }
+
+say "packages"
+if command -v apt-get >/dev/null; then
+  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3 python3-venv curl >/dev/null
+fi
+
+say "service user and folders"
+id agrocast-central >/dev/null 2>&1 || useradd --system --home "$STATE" --shell /usr/sbin/nologin agrocast-central
+mkdir -p "$APP" "$STATE" /etc/agrocast-central
+chown agrocast-central "$STATE" && chmod 700 "$STATE"
+
+say "code -> $APP/livestream"
+rm -rf "$APP/livestream.new"
+cp -a "$SRC" "$APP/livestream.new"
+rm -rf "$APP/livestream.new/.venv" "$APP/livestream.new/demo-state"
+[ -d "$APP/livestream" ] && rm -rf "$APP/livestream.old" && mv "$APP/livestream" "$APP/livestream.old"
+mv "$APP/livestream.new" "$APP/livestream"
+chown -R root:root "$APP/livestream" && chmod -R a+rX "$APP/livestream"
+
+say "python packages"
+[ -x "$APP/venv/bin/python" ] || python3 -m venv "$APP/venv"
+"$APP/venv/bin/pip" install --quiet --upgrade pip
+"$APP/venv/bin/pip" install --quiet -r "$APP/livestream/central/requirements.txt"
+
+say "service"
+cp "$APP/livestream/central/deploy/agrocast-central.service" /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable agrocast-central >/dev/null
+systemctl restart agrocast-central
+
+ok=""
+for _ in $(seq 1 20); do
+  if curl -fsS -o /dev/null http://127.0.0.1:8000/api/health; then ok=1; break; fi
+  sleep 1
+done
+if [ -z "$ok" ]; then
+  echo "central did not start. Last log lines:"; journalctl -u agrocast-central -n 40 --no-pager; exit 1
+fi
+say "central is running on 127.0.0.1:8000"
+
+echo
+echo "Next (first install only):"
+echo "  1. Admin login:   cd $APP/livestream && sudo -u agrocast-central AGROCAST_CENTRAL_STATE=$STATE $APP/venv/bin/python -m central create-admin <your-name>"
+if command -v apache2 >/dev/null || command -v httpd >/dev/null; then
+  echo "  2. Apache: add the lines from $APP/livestream/central/deploy/apache-agrocast.conf inside the"
+  echo "     <VirtualHost *:443> of livestreamxk.com, then: a2enmod proxy proxy_http headers && apachectl configtest && systemctl reload apache2"
+elif command -v nginx >/dev/null; then
+  echo "  2. nginx: add $APP/livestream/central/deploy/nginx-agrocast.conf inside the 443 server block of"
+  echo "     livestreamxk.com, then: nginx -t && systemctl reload nginx"
+else
+  echo "  2. Point the website's HTTPS /api/, /admin/ and /portal/ at http://127.0.0.1:8000"
+fi
+echo "  3. Open https://livestreamxk.com/admin/"

@@ -104,6 +104,8 @@ For bench testing without central, put `api_base` and `api_key` in `agent.json` 
 | `web/admin/` | the control room page |
 | `web/portal/` | the client website, split into files (was `drone_stream_portal.html`) |
 | `demo.py` | `python -m central demo`: everything on a laptop with simulated AWS |
+| `deploy/aws_setup.py` | one-time AWS setup: roles, firewall, server images, launch templates (dry run first) |
+| `deploy/install_central.sh` | install or update central on the website machine |
 
 Run: `python -m central` (on the website machine, behind its web server).
 Add an admin: `python -m central create-admin <name>`.
