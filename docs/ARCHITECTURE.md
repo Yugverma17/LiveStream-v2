@@ -127,8 +127,8 @@ no delete permission. Every action is written to an audit log.
 | Phase | Contents | Status |
 |---|---|---|
 | 0 | Untouched backup of the original; new repository | done |
-| 1 | `ai_worker` split into modules with unit tests; same behaviour as the original | in progress |
-| 2 | `control_api` (FastAPI + SQLite, per-camera state) | |
+| 1 | `ai_worker` split into modules with unit tests; same behaviour as the original | done |
+| 2 | `control_api` (FastAPI + SQLite, per-camera state) | done |
 | 3 | `rc/gimbal_agent` split + discovery | |
 | 4 | `central`: registry, discovery, portal proxy, admin start/stop/status | |
 | 5 | `central`: new client, deploy, logs (boto3 + SSM) | |

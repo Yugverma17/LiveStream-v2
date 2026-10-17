@@ -1,0 +1,4 @@
+# Control API (every edge server, GPU or not)
+fastapi>=0.110
+uvicorn[standard]>=0.29
+requests

@@ -1,0 +1,6 @@
+# Everything needed to run the test suite on a laptop (no GPU needed)
+-r edge/requirements-api.txt
+numpy
+opencv-python-headless
+httpx
+pytest

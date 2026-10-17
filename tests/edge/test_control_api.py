@@ -1,0 +1,253 @@
+"""Control API: same behaviour as the original detection_api.py, plus the fixes."""
+
+import json
+import warnings
+
+import pytest
+
+warnings.filterwarnings("ignore", category=DeprecationWarning)
+from fastapi.testclient import TestClient  # noqa: E402
+
+from edge.control_api.app import create_app  # noqa: E402
+from edge.control_api.routes import follow_routes  # noqa: E402
+
+KEY = "test-key"
+H = {"X-Api-Key": KEY}
+
+
+@pytest.fixture
+def client(tmp_path):
+    return TestClient(create_app(KEY, str(tmp_path / "c.db"), mediamtx_api="http://127.0.0.1:1"))
+
+
+def post(c, path, body=None):
+    return c.post(f"/{path}", headers=H, json=body if body is not None else {})
+
+
+def get(c, path, **params):
+    return c.get(f"/{path}", headers=H, params=params)
+
+
+# ---------------------------------------------------------------- auth
+def test_health_needs_no_key(client):
+    assert client.get("/health").json() == {"status": "running", "version": "5.0"}
+
+
+def test_key_works_as_header_or_query_and_bad_keys_get_the_original_error(client):
+    assert client.get("/get_cameras", headers=H).status_code == 200
+    assert client.get("/get_cameras", params={"apikey": KEY}).status_code == 200
+    bad = client.get("/get_cameras", params={"apikey": "nope"})
+    assert bad.status_code == 403 and bad.json() == {"error": "unauthorized"}
+
+
+# ---------------------------------------------------------------- cameras + settings
+def test_add_camera_is_idempotent_and_seeds_default_settings(client):
+    a = post(client, "add_camera", {"name": "Drone 1", "stream": "drone"}).json()
+    assert a["camera"]["id"] == "cam_drone" and a["camera"]["ai_stream"] == "drone_ai"
+    post(client, "add_camera", {"name": "Renamed", "stream": "drone"})
+    cams = get(client, "get_cameras").json()
+    assert len(cams) == 1 and cams[0]["name"] == "Renamed"
+    assert get(client, "get_config", camera_id="cam_drone").json()["classes"] == {
+        "0": "person", "56": "chair", "63": "laptop"}
+
+
+def test_rename_and_remove_camera(client):
+    post(client, "add_camera", {"name": "D", "stream": "drone2"})
+    assert post(client, "rename_camera", {"id": "cam_drone2", "name": "North"}).json()["camera"]["name"] == "North"
+    assert post(client, "rename_camera", {"id": "nope", "name": "x"}).status_code == 404
+    post(client, "set_counts", {"camera_id": "cam_drone2", "counts": {"0": {}}})
+    post(client, "remove_camera", {"id": "cam_drone2"})
+    assert get(client, "get_cameras").json() == []
+    assert "cam_drone2" not in get(client, "get_all_configs").json()
+    assert "cam_drone2" not in get(client, "get_counts").json()
+
+
+def test_set_config_merges_and_clamps_follow_speed(client):
+    r = post(client, "set_config", {"camera_id": "cam_x", "conf": 0.4, "follow_speed": 500,
+                                    "follow_enabled": False}).json()
+    assert r["config"] == {"conf": 0.4, "model": "yolov8s.pt", "classes": {},
+                           "follow_speed": 60.0, "follow_enabled": False}
+    post(client, "set_config", {"camera_id": "cam_x", "follow_speed": -3})
+    assert get(client, "get_config", camera_id="cam_x").json()["follow_speed"] == 2.0
+
+
+def test_settings_validation_matches_the_original(client):
+    assert post(client, "set_classes", {"camera_id": "c"}).status_code == 400
+    assert client.post("/set_config", headers=H).status_code == 400          # no body
+    assert post(client, "set_overlay", {"camera_id": "c", "overlay": False}).json()["overlay"] is False
+
+
+# ---------------------------------------------------------------- counts, resets, sessions
+def test_resets_are_per_camera_so_every_drone_resets(client):
+    """The multi-drone bug: one global flag meant only the first worker to read it reset."""
+    post(client, "add_camera", {"name": "1", "stream": "drone"})
+    post(client, "add_camera", {"name": "2", "stream": "drone2"})
+    post(client, "start_session")
+    assert get(client, "get_reset_flag", camera_id="cam_drone").json() == {"reset": True}
+    assert get(client, "get_reset_flag", camera_id="cam_drone2").json() == {"reset": True}
+    assert get(client, "get_reset_flag", camera_id="cam_drone").json() == {"reset": False}
+
+
+def test_reset_with_a_camera_id_only_resets_that_camera(client):
+    post(client, "add_camera", {"name": "1", "stream": "drone"})
+    post(client, "add_camera", {"name": "2", "stream": "drone2"})
+    post(client, "reset_counts", {"camera_id": "cam_drone2"})
+    assert get(client, "get_reset_flag", camera_id="cam_drone").json()["reset"] is False
+    assert get(client, "get_reset_flag", camera_id="cam_drone2").json()["reset"] is True
+
+
+def test_session_lifecycle(client):
+    assert post(client, "stop_session").json() == {"error": "No active session"}
+    post(client, "start_session")
+    assert get(client, "get_session_status").json()["active"] is True
+    post(client, "set_counts", {"camera_id": "cam_drone", "counts": {"0": {"total": 4}}})
+    s = post(client, "stop_session", {"camera": "Drone 1", "camera_id": "cam_drone",
+                                      "model": "yolov8n.pt"}).json()["session"]
+    assert s["counts"] == {"cam_drone": {"0": {"total": 4}}} and s["model"] == "yolov8n.pt"
+    assert get(client, "get_session_status").json()["active"] is False
+    post(client, "save_session", {"camera_id": "cam_drone", "counts": {"person": {}}})
+    sessions = get(client, "get_sessions").json()
+    assert len(sessions) == 2 and sessions[0]["counts"] == {"person": {}}     # newest first
+    post(client, "clear_sessions")
+    assert get(client, "get_sessions").json() == []
+
+
+def test_only_the_last_100_sessions_are_kept(client):
+    for i in range(105):
+        post(client, "save_session", {"camera": str(i)})
+    sessions = get(client, "get_sessions").json()
+    assert len(sessions) == 100 and sessions[0]["camera"] == "104"
+
+
+# ---------------------------------------------------------------- gimbal
+def test_gimbal_command_is_clamped_and_one_shots_fire_once(client):
+    post(client, "set_gimbal_cmd", {"pan": 500, "tilt": -7, "zoom": 3})
+    post(client, "gimbal_center")
+    first = get(client, "get_gimbal_cmd").json()
+    assert (first["pan"], first["tilt"], first["zoom"], first["center"]) == (100, -7, 1, True)
+    assert get(client, "get_gimbal_cmd").json()["center"] is False
+
+
+def test_one_shot_validation(client):
+    assert post(client, "gimbal_focus", {"touch_x": "a"}).status_code == 400
+    post(client, "set_gimbal_zoom_target", {"zoom": 99})
+    assert get(client, "get_gimbal_cmd").json()["zoom_target"] == 30.0
+
+
+def test_presets_save_with_the_gimbals_true_angle_then_recall(client):
+    assert post(client, "gimbal_request_save_preset", {}).status_code == 400
+    post(client, "gimbal_request_save_preset", {"preset_id": "p1", "name": "Gate"})
+    assert get(client, "get_gimbal_cmd").json()["save_preset_request"] == {"preset_id": "p1", "name": "Gate"}
+    post(client, "gimbal_save_preset", {"preset_id": "p1", "name": "Gate", "yaw": 12.5, "pitch": -30})
+    assert get(client, "get_gimbal_presets").json() == {"p1": {"name": "Gate", "yaw": 12.5, "pitch": -30.0}}
+    post(client, "gimbal_recall_preset", {"preset_id": "p1"})
+    assert get(client, "get_gimbal_cmd").json()["attitude_target"] == {"yaw": 12.5, "pitch": -30.0}
+    assert post(client, "gimbal_recall_preset", {"preset_id": "zzz"}).status_code == 404
+    post(client, "remove_gimbal_preset", {"preset_id": "p1"})
+    assert get(client, "get_gimbal_presets").json() == {}
+
+
+def test_gimbal_status_readouts_merge(client):
+    post(client, "report_gimbal_status", {"yaw": 5})
+    post(client, "report_gimbal_status", {"zoom": 3.5})
+    s = get(client, "get_gimbal_status").json()
+    assert s["yaw"] == 5 and s["zoom"] == 3.5
+
+
+# ---------------------------------------------------------------- follow
+def test_follow_target_and_command_flow(client):
+    assert post(client, "set_follow_target", {}).status_code == 400
+    assert post(client, "set_follow_target", {"track_id": "x"}).status_code == 400
+    post(client, "set_follow_target", {"track_id": 7, "class_id": 0})
+    assert get(client, "get_follow_target").json()["track_id"] == 7
+    post(client, "set_follow_cmd", {"pan": 12, "tilt": 0, "active": True, "track_id": 7})
+    assert get(client, "get_gimbal_cmd").json()["follow"]["pan"] == 12
+    assert get(client, "get_follow_status").json()["following"] is True
+
+
+def test_a_late_lost_report_cannot_wipe_a_newer_click(client):
+    post(client, "set_follow_target", {"track_id": 9})                  # user clicked 9
+    post(client, "set_follow_cmd", {"active": False, "track_id": 7})    # stale report about 7
+    assert get(client, "get_follow_target").json()["track_id"] == 9
+    post(client, "set_follow_cmd", {"active": False, "track_id": 9})
+    assert get(client, "get_follow_target").json() == {}
+
+
+def test_stop_follow(client):
+    post(client, "set_follow_target", {"track_id": 3})
+    post(client, "stop_follow")
+    assert get(client, "get_follow_target").json() == {}
+    assert get(client, "get_gimbal_cmd").json()["follow"]["active"] is False
+
+
+def test_stale_detections_are_hidden(client, monkeypatch):
+    post(client, "push_detections", {"boxes": [{"id": 1}], "w": 1920, "h": 1080})
+    assert get(client, "get_detections").json()["boxes"] == [{"id": 1}]
+    real = follow_routes.time.time
+    monkeypatch.setattr(follow_routes.time, "time", lambda: real() + 4)
+    assert get(client, "get_detections").json()["boxes"] == []
+
+
+# ---------------------------------------------------------------- status lights
+def test_status_reports_worker_remote_and_unknown_video(client):
+    post(client, "add_camera", {"name": "D1", "stream": "drone"})
+    s = get(client, "status").json()["cameras"][0]
+    assert (s["worker_alive"], s["remote_connected"], s["video_in"]) == (False, False, None)
+    post(client, "worker_heartbeat", {"camera_id": "cam_drone", "uptime_s": 40})
+    get(client, "get_gimbal_cmd", camera_id="cam_drone")
+    s = get(client, "status").json()["cameras"][0]
+    assert s["worker_alive"] and s["remote_connected"] and s["worker_uptime_s"] == 40
+
+
+def test_status_reads_mediamtx_when_available(client, monkeypatch):
+    from edge.control_api.mediamtx import MediamtxProbe
+    post(client, "add_camera", {"name": "D1", "stream": "drone"})
+    monkeypatch.setattr(MediamtxProbe, "paths", lambda self: {
+        "drone": {"ready": True, "readers": 2}, "drone_ai": {"ready": False, "readers": 0}})
+    s = get(client, "status").json()
+    assert s["mediamtx_reachable"] is True
+    cam = s["cameras"][0]
+    assert (cam["video_in"], cam["ai_video_out"], cam["viewers"]) == (True, False, 2)
+
+
+# ---------------------------------------------------------------- persistence + robustness
+def test_data_survives_a_restart(tmp_path):
+    db = str(tmp_path / "p.db")
+    c1 = TestClient(create_app(KEY, db))
+    post(c1, "add_camera", {"name": "D1", "stream": "drone"})
+    post(c1, "set_config", {"camera_id": "cam_drone", "conf": 0.6})
+    post(c1, "gimbal_save_preset", {"preset_id": "p", "yaw": 1, "pitch": 2})
+    post(c1, "save_session", {"camera": "D1"})
+    c2 = TestClient(create_app(KEY, db))
+    assert get(c2, "get_cameras").json()[0]["id"] == "cam_drone"
+    assert get(c2, "get_config", camera_id="cam_drone").json()["conf"] == 0.6
+    assert "p" in get(c2, "get_gimbal_presets").json()
+    assert len(get(c2, "get_sessions").json()) == 1
+
+
+def test_the_original_data_file_is_imported_once(tmp_path):
+    legacy = tmp_path / "agrocast_data.json"
+    legacy.write_text(json.dumps({
+        "cameras": [{"id": "cam_drone", "name": "Old", "stream": "drone", "ai_stream": "drone_ai", "added_at": 1}],
+        "sessions": [{"id": "s2"}, {"id": "s1"}],
+        "camera_configs": {"cam_drone": {"conf": 0.3, "model": "yolov8m.pt", "classes": {"0": "person"}}},
+        "gimbal_presets": {"cam_drone": {"p1": {"name": "Gate", "yaw": 3, "pitch": 4}}},
+    }))
+    c = TestClient(create_app(KEY, str(tmp_path / "n.db"), legacy_json=str(legacy)))
+    assert get(c, "get_cameras").json()[0]["name"] == "Old"
+    assert get(c, "get_config", camera_id="cam_drone").json()["model"] == "yolov8m.pt"
+    assert [s["id"] for s in get(c, "get_sessions").json()] == ["s2", "s1"]   # order kept
+    assert get(c, "get_gimbal_presets", camera_id="cam_drone").json()["p1"]["name"] == "Gate"
+
+
+def test_an_internal_error_fails_one_request_not_the_server(tmp_path):
+    # behave like a real HTTP client: get the 500 instead of re-raising inside the test
+    client = TestClient(create_app(KEY, str(tmp_path / "e.db")), raise_server_exceptions=False)
+    store = client.app.state.store
+    original = store.cameras
+    store.cameras = lambda: (_ for _ in ()).throw(RuntimeError("disk error"))
+    r = get(client, "get_cameras")
+    assert r.status_code == 500 and r.json() == {"error": "internal error"}
+    store.cameras = original
+    assert get(client, "get_gimbal_cmd").status_code == 200        # still serving
+    assert get(client, "get_cameras").status_code == 200
