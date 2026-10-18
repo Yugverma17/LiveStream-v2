@@ -93,7 +93,8 @@ def test_deploy_script_holds_no_secret_only_short_links(central):
 def test_links_are_refused_when_forged_expired_or_for_another_version(central):
     ids, script = deployed_script(central)
     token = re.search(r"config\?t=([^']+)'", script).group(1)
-    assert central.http.get("/api/edge/config", params={"t": token[:-2] + "00"}).status_code == 403
+    forged = token[:-1] + ("1" if token[-1] != "1" else "2")         # always a different signature
+    assert central.http.get("/api/edge/config", params={"t": forged}).status_code == 403
     assert central.http.get("/api/edge/config").status_code == 403
     assert central.http.get("/api/edge/bundle/0123456789ab.tar.gz", params={"t": token}).status_code == 403
     signer = central.app.state.ops.signer

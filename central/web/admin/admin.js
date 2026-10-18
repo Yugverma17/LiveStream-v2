@@ -276,6 +276,7 @@ function renderClientBlocks() {
       <button class="btn small" onclick="revealKey('${cid}')">API key</button>
       <button class="btn small" onclick="openAutoStop('${cid}', ${c.auto_stop_minutes || 0})">Auto-stop</button>
       <button class="btn small ghost" onclick="openAttach('${cid}')">Attach existing server</button>
+      <button class="btn small danger" onclick="openDeleteClient('${cid}')">Delete client</button>
     </div>`);
   setHtml('client-servers', servers);
   setHtml('client-cams', `<table><tr><th>Camera</th><th>Stream</th><th>ID</th><th>Server</th></tr>${cams || ''}</table>
@@ -409,6 +410,35 @@ async function useShared(cid) {
   await act(() => api(`/clients/${enc(cid)}/code/${CODE.component}/use`, 'POST', {version: null}), 'Now using the shared version');
   openCode(CODE.component);
 }
+function openDeleteClient(cid) {
+  const servers = PAGE.servers.map(s => `<li>${esc(s.instance_id)} (${esc(s.instance_type || '')}, ${esc(s.state)})</li>`).join('');
+  openModal(`Delete ${PAGE.name}`, `
+    <p><b>This can't be undone.</b> It will:</p>
+    <ul>
+      <li>terminate the client's servers in AWS: they and their disks are deleted, billing stops${servers ? `:<ul>${servers}</ul>` : ' (it has none)'}</li>
+      <li>delete its API key and video password from AWS</li>
+      <li>remove its cameras, remotes and laptops (they stop working at once), its own code versions and its portal login</li>
+    </ul>
+    <p class="dim">The activity log keeps a record of it.</p>
+    <label style="flex-direction:row;align-items:center;gap:8px;color:var(--text)">
+      <input type="checkbox" id="del-term" checked> Terminate its servers in AWS
+      <span class="dim">(untick to keep a server you attached from elsewhere)</span></label>
+    <label>Type <b>${esc(cid)}</b> to confirm<input id="del-confirm" autocomplete="off"></label>
+    <div class="err" id="del-err"></div>
+    <div><button class="btn danger" onclick="deleteClient('${esc(cid)}')">Delete ${esc(PAGE.name)} for good</button></div>`);
+}
+
+async function deleteClient(cid) {
+  if ($('del-confirm').value.trim() !== cid) { $('del-err').textContent = `Type ${cid} exactly.`; return; }
+  $('del-err').textContent = 'Deleting…';
+  try {
+    const r = await api(`/clients/${enc(cid)}/delete`, 'POST', {confirm: cid, terminate_servers: $('del-term').checked});
+    closeModal();
+    toast(`${cid} deleted. Servers terminated: ${r.terminated.length}${r.kept.length ? `, kept: ${r.kept.length}` : ''}.`);
+    location.hash = '';
+  } catch (e) { $('del-err').textContent = e.message; }
+}
+
 async function openClientPanel(cid) {
   const tab = window.open('about:blank', '_blank');            // opened now, so pop-up blockers allow it
   try {

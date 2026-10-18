@@ -59,6 +59,23 @@ def test_apply_creates_roles_policy_and_firewall_then_is_idempotent(session):
     assert "creating" not in again and "ok  role agrocast-edge-role" in again and "ok  agrocast-edge" in again
 
 
+def test_changed_policy_file_updates_the_policy(session, monkeypatch, tmp_path):
+    run(session, apply=True)
+    iam = session.client("iam")
+    arn = [p["Arn"] for p in iam.list_policies(Scope="Local")["Policies"] if p["PolicyName"] == "agrocast-central"][0]
+    assert "ok  policy agrocast-central" in run(session, apply=True)
+    # simulate an older policy in AWS: version 2 without terminate
+    import json as _json
+    old = _json.loads(open(os.path.join(REPO_ROOT, "central", "iam-policy.json")).read())
+    old["Statement"] = [s for s in old["Statement"] if s["Sid"] != "DeleteOnlyAgrocastServers"]
+    iam.create_policy_version(PolicyArn=arn, PolicyDocument=_json.dumps(old), SetAsDefault=True)
+    out = run(session, apply=True)
+    assert "creating new version of policy agrocast-central" in out
+    default = iam.get_policy(PolicyArn=arn)["Policy"]["DefaultVersionId"]
+    doc = iam.get_policy_version(PolicyArn=arn, VersionId=default)["PolicyVersion"]["Document"]
+    assert "ec2:TerminateInstances" in (doc if isinstance(doc, str) else _json.dumps(doc))
+
+
 def test_central_as_a_limited_user_without_a_key(session):
     lines = []
     aws_setup.Setup(session, True, say=lines.append, sleep=lambda s: None, central="user").run()

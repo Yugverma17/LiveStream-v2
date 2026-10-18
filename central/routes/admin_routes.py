@@ -189,6 +189,14 @@ def build(registry, fleet, secrets, status, releases, edge_releases, ops, signer
         registry.log(user, "set_portal_password", client_id)
         return {"status": "ok"}
 
+    @r.post("/clients/{client_id}/delete")
+    def delete_client(client_id: str, data=Depends(json_object), user=Depends(admin)):
+        client_or_404(client_id)
+        if str(data.get("confirm", "")).strip() != client_id:
+            error(400, f"type the client ID ({client_id}) to confirm")
+        with user_errors():
+            return ops.delete_client(client_id, user, bool(data.get("terminate_servers", True)))
+
     @r.post("/clients/{client_id}/view-as")
     def view_as(client_id: str, response: Response, user=Depends(admin)):
         """Open this client's own panel, exactly as they see it (logged)."""

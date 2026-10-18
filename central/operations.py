@@ -209,6 +209,37 @@ class Operations:
         link = self._link(token)
         return bool(link) and link[1] == version
 
+    # ------------------------------------------------------------------ delete a client
+    def delete_client(self, client_id, actor, terminate_servers=True):
+        """Terminate the client's servers (if asked), delete its secrets and its records.
+        Stops at the first AWS problem with nothing removed from the records, so it can simply
+        be run again. Only servers tagged for THIS client are ever terminated."""
+        if not self.registry.client(client_id):
+            raise KeyError(f"client {client_id}")
+        done = {"terminated": [], "kept": []}
+        for s in self.registry.servers(client_id):
+            iid = s["instance_id"]
+            if not terminate_servers:
+                done["kept"].append(iid)
+                continue
+            tag = self.fleet.client_tag(iid)
+            if tag is None:                      # already gone from AWS
+                continue
+            if tag != client_id:
+                raise ValueError(f"{iid} is not tagged for {client_id} (tag: {tag or 'none'}) - not terminated; "
+                                 "untick 'terminate servers' to just remove it from the control room")
+            self.fleet.terminate(iid)
+            done["terminated"].append(iid)
+            self.registry.log(actor, "terminate_server", client_id, iid)
+        self.secrets.delete_all(client_id)
+        for rel in self.registry.delete_client(client_id):          # this client's own code versions
+            path = os.path.join(self.edge_releases.dir, f"{rel['component']}-{rel['version']}.tar.gz")
+            if os.path.exists(path):
+                os.remove(path)
+        self.registry.log(actor, "delete_client", client_id,
+                          f"terminated {len(done['terminated'])}, kept {len(done['kept'])}")
+        return done
+
     # ------------------------------------------------------------------ logs / restart
     def units(self, server_id):
         server = self._server(server_id)

@@ -94,8 +94,8 @@ class Setup:
         self._role(EDGE_ROLE, ["arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"])
         arn = f"arn:aws:iam::{self.account}:policy/{CENTRAL}"
         try:
-            self.iam.get_policy(PolicyArn=arn)
-            self.say(f"  ok  policy {CENTRAL}")
+            pol = self.iam.get_policy(PolicyArn=arn)["Policy"]
+            self._update_policy(arn, pol["DefaultVersionId"])
         except ClientError:
             if self._do(f"policy {CENTRAL} (from central/iam-policy.json)"):
                 with open(os.path.join(REPO, "central", "iam-policy.json"), encoding="utf-8") as f:
@@ -104,6 +104,24 @@ class Setup:
             self._role(CENTRAL, [arn])
         else:
             self._central_user(arn)
+
+    def _update_policy(self, arn, current_version):
+        """Bring the policy in line with central/iam-policy.json (a new default version)."""
+        from urllib.parse import unquote
+        with open(os.path.join(REPO, "central", "iam-policy.json"), encoding="utf-8") as f:
+            wanted_text = f.read()
+        doc = self.iam.get_policy_version(PolicyArn=arn, VersionId=current_version)["PolicyVersion"]["Document"]
+        have = json.loads(unquote(doc)) if isinstance(doc, str) else doc
+        if have == json.loads(wanted_text):
+            self.say(f"  ok  policy {CENTRAL}")
+            return
+        if not self._do(f"new version of policy {CENTRAL} (central/iam-policy.json changed)"):
+            return
+        versions = self.iam.list_policy_versions(PolicyArn=arn)["Versions"]
+        if len(versions) >= 5:                    # AWS keeps at most 5: drop the oldest old one
+            oldest = min((v for v in versions if not v["IsDefaultVersion"]), key=lambda v: v["CreateDate"])
+            self.iam.delete_policy_version(PolicyArn=arn, VersionId=oldest["VersionId"])
+        self.iam.create_policy_version(PolicyArn=arn, PolicyDocument=wanted_text, SetAsDefault=True)
 
     def _central_user(self, policy_arn):
         try:

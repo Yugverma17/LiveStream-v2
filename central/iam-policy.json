@@ -15,6 +15,13 @@
       "Condition": {"StringEquals": {"aws:ResourceTag/agrocast-managed": "true"}}
     },
     {
+      "Sid": "DeleteOnlyAgrocastServers",
+      "Effect": "Allow",
+      "Action": "ec2:TerminateInstances",
+      "Resource": "arn:aws:ec2:ap-south-1:*:instance/*",
+      "Condition": {"StringEquals": {"aws:ResourceTag/agrocast-managed": "true"}}
+    },
+    {
       "Sid": "LaunchOnlyTaggedServers",
       "Effect": "Allow",
       "Action": "ec2:RunInstances",
@@ -71,7 +78,7 @@
     {
       "Sid": "ClientSecrets",
       "Effect": "Allow",
-      "Action": ["ssm:GetParameter", "ssm:PutParameter"],
+      "Action": ["ssm:GetParameter", "ssm:PutParameter", "ssm:DeleteParameter", "ssm:DeleteParameters"],
       "Resource": "arn:aws:ssm:ap-south-1:*:parameter/agrocast/clients/*"
     }
   ]

@@ -102,6 +102,20 @@ class Fleet:
         _wrap(lambda: self.ec2.stop_instances(InstanceIds=[instance_id]), f"stop {instance_id}")
         self.forget(instance_id)
 
+    def client_tag(self, instance_id):
+        """The agrocast-client tag on a server ("" if none, None if the server doesn't exist)."""
+        r = _wrap(lambda: self.ec2.describe_tags(Filters=[{"Name": "resource-id", "Values": [instance_id]}]),
+                  f"tags of {instance_id}")
+        tags = {t["Key"]: t["Value"] for t in r.get("Tags", [])}
+        if not tags and self.describe([instance_id])[instance_id].state == "missing":
+            return None
+        return tags.get("agrocast-client", "")
+
+    def terminate(self, instance_id):
+        """Delete a server and its disk for good (only Agrocast-tagged ones, by IAM policy too)."""
+        _wrap(lambda: self.ec2.terminate_instances(InstanceIds=[instance_id]), f"terminate {instance_id}")
+        self.forget(instance_id)
+
     def tag_for_client(self, instance_id, client_id, role):
         _wrap(lambda: self.ec2.create_tags(Resources=[instance_id], Tags=client_tags(client_id, role)),
               f"tag {instance_id}")
@@ -175,6 +189,14 @@ class Secrets:
 
     def ensure_publish_password(self, client_id):
         return self.ensure(client_id, "publish_pass", security.new_publish_password)
+
+    def delete_all(self, client_id):
+        """Remove a client's secrets from Parameter Store (missing ones are fine)."""
+        names = [self.parameter_name(client_id, n) for n in ("api_key", "publish_pass")]
+        _wrap(lambda: self.ssm.delete_parameters(Names=names), f"delete secrets of {client_id}")
+        with self._lock:
+            for n in ("api_key", "publish_pass"):
+                self._cache.pop((client_id, n), None)
 
 
 class Commands:

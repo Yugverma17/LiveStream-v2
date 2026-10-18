@@ -262,6 +262,22 @@ class Registry:
         with self._tx() as db:
             db.execute("UPDATE devices SET last_seen=? WHERE id=?", (self.clock(), device_id))
 
+    def delete_client(self, client_id):
+        """Remove a client and everything under it, in one transaction. The audit log is kept.
+        Returns the client-only code versions removed, so their package files can go too."""
+        with self._tx() as db:
+            if not db.execute("SELECT 1 FROM clients WHERE id=?", (client_id,)).fetchone():
+                raise KeyError(client_id)
+            own = [dict(r) for r in db.execute("SELECT component, version FROM releases WHERE client_id=?",
+                                               (client_id,)).fetchall()]
+            db.execute("DELETE FROM pairings WHERE device_id IN (SELECT id FROM devices WHERE client_id=?)",
+                       (client_id,))
+            for table in ("devices", "cameras", "servers"):
+                db.execute(f"DELETE FROM {table} WHERE client_id=?", (client_id,))
+            db.execute("DELETE FROM releases WHERE client_id=?", (client_id,))
+            db.execute("DELETE FROM clients WHERE id=?", (client_id,))
+        return own
+
     def revoke_device(self, device_id):
         with self._tx() as db:
             if not db.execute("UPDATE devices SET revoked_at=? WHERE id=? AND revoked_at IS NULL",
