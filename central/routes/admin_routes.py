@@ -25,7 +25,7 @@ the audit log (who, what, when).
 from fastapi import APIRouter, Depends, Request, Response
 
 from .. import security, sizing
-from ..deps import client_ip, error, exe_response, json_object, same_site_only, user_errors
+from ..deps import apk_response, client_ip, error, exe_response, json_object, same_site_only, user_errors
 from ..registry import INSTANCE_ID
 
 COOKIE = "agro_admin"
@@ -154,6 +154,10 @@ def build(registry, fleet, secrets, status, releases, edge_releases, ops, signer
         if not dev:
             error(404, "no such device")
         return dev
+
+    @r.get("/remote-app.apk")
+    def remote_app(user=Depends(admin)):
+        return apk_response(settings.remote_apk)
 
     @r.get("/devices/{device_id}/setup.exe")
     def device_setup_exe(device_id: int, user=Depends(admin)):

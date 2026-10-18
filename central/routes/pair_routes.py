@@ -27,7 +27,7 @@ def build(setup, throttle, termux_dir, public_url):
             throttle.failed(key)
             error(403, "that code is wrong, already used or older than 30 minutes")
         throttle.succeeded(key)
-        return {k: cfg[k] for k in ("central_url", "client", "camera_id", "device_token")}
+        return {k: cfg[k] for k in ("central_url", "client", "camera_id", "device_token", "camera_name", "client_name")}
 
     @r.get("/rc.sh", response_class=PlainTextResponse)
     def rc_script():

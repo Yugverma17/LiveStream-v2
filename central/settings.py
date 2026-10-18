@@ -35,6 +35,11 @@ class CentralSettings:
         return os.path.join(self.state_dir, "downloads", "AgrocastLauncher.exe")
 
     @property
+    def remote_apk(self):
+        # the Agrocast Remote Android app (built from rc/android), offered in the portal
+        return os.path.join(self.state_dir, "downloads", "AgrocastRemote.apk")
+
+    @property
     def releases_dir(self):
         return os.path.join(self.state_dir, "releases")
 

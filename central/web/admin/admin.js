@@ -656,8 +656,9 @@ async function adminPairingCode(id) {
   try {
     const r = await api(`/devices/${id}/pairing-code`, 'POST');
     openModal('MK15 pairing code', `<div style="font-size:30px;font-weight:700;letter-spacing:3px">${esc(r.code)}</div>
-      <p>On the MK15, open <b>${esc(location.host)}/rc</b>, follow the steps and type this code when asked.
-      It works once, for ${r.valid_minutes} minutes. The client can also get codes in their portal (Setup).</p>`);
+      <p>On the MK15: install the <b>Agrocast Remote</b> app (<a href="${API}/remote-app.apk">download</a>, or from the
+      client's portal), open it and type this code. It works once, for ${r.valid_minutes} minutes. The client can also
+      get codes in their portal (Set up your drones).</p>`);
   } catch (e) { toast(e.message, true); }
 }
 

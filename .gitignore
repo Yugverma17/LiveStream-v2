@@ -33,3 +33,9 @@ launcher/dist/
 # local demo and tool config
 demo-state/
 .claude/
+
+# Android build output
+rc/android/.gradle/
+rc/android/build/
+rc/android/app/build/
+rc/android/local.properties

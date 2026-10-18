@@ -16,7 +16,8 @@ from starlette.concurrency import run_in_threadpool
 
 from .. import security
 from ..cloud import CloudError
-from ..deps import client_ip, error, exe_response, json_object, limited_body, same_site_only, user_errors
+from ..deps import (apk_response, client_ip, error, exe_response, json_object, limited_body, same_site_only,
+                    user_errors)
 from ..edge_client import API_PORT, WHEP_PORT, EdgeUnreachable
 
 COOKIE = "agro_portal"
@@ -28,7 +29,7 @@ API_TIMEOUT_S = 8
 WHEP_TIMEOUT_S = 12            # WHEP handshakes can take ~10 s (same as proxy.php)
 
 
-def build(registry, status, secrets, edge, signer, throttle, cookie_secure, setup=None):
+def build(registry, status, secrets, edge, signer, throttle, cookie_secure, setup=None, remote_apk=None):
     r = APIRouter(prefix="/api/portal", dependencies=[Depends(same_site_only)])
 
     def current_client(request: Request):
@@ -86,6 +87,12 @@ def build(registry, status, secrets, edge, signer, throttle, cookie_secure, setu
                              "camera_name": cams.get(d["camera_id"], d["camera_id"]), "last_seen": d["last_seen"],
                              "ready": bool(registry.device_nonce(d["id"]))}
                             for d in registry.devices(client_id) if not d["revoked_at"]]}
+
+    @r.get("/remote-app.apk")
+    def remote_app(client_id=Depends(current_client)):
+        """The Agrocast Remote app for MK15 remotes (the same for everyone; the pairing code
+        makes it this client's)."""
+        return apk_response(remote_apk)
 
     @r.get("/devices/{device_id}/setup.exe")
     def device_setup_exe(device_id: int, client_id=Depends(current_client)):

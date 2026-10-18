@@ -60,6 +60,15 @@ def exe_response(name, data):
                     headers={"Content-Disposition": f'attachment; filename="{name}"', "Cache-Control": "no-store"})
 
 
+def apk_response(path):
+    import os
+    from fastapi.responses import FileResponse
+    if not os.path.isfile(path):
+        error(503, "the Agrocast Remote app hasn't been uploaded to central yet")
+    return FileResponse(path, media_type="application/vnd.android.package-archive",
+                        filename="AgrocastRemote.apk", headers={"Cache-Control": "no-store"})
+
+
 @contextmanager
 def user_errors():
     """Turn expected failures into clear 4xx/503 replies instead of a 500."""

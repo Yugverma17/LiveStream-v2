@@ -81,7 +81,10 @@ async function renderSetup() {
     else if (d.kind === 'launcher') action = `<a class="connect-btn" style="display:block;text-align:center;text-decoration:none;margin-top:6px"
         href="/api/portal/devices/${d.id}/setup.exe">Download setup file</a>
         <div style="opacity:.7;margin-top:4px">Run it on this drone's PC: it installs OBS if needed, finds the capture card and starts streaming.</div>`;
-    else action = `<button class="connect-btn" style="margin-top:6px" onclick="getPairingCode(${d.id})">Get pairing code</button>
+    else action = `<a class="connect-btn" style="display:block;text-align:center;text-decoration:none;margin-top:6px"
+        href="/api/portal/remote-app.apk">Download Agrocast Remote app</a>
+        <div style="opacity:.7;margin-top:4px">Open this page on the MK15, download and install the app, open it, then type the code:</div>
+        <button class="connect-btn" style="margin-top:6px" onclick="getPairingCode(${d.id})">Get pairing code</button>
         <div id="pair-${d.id}" style="margin-top:6px"></div>`;
     return `<div style="border-top:1px solid rgba(255,255,255,.08);padding:10px 0">
       <div><b>${esc(d.camera_name)}</b> · ${what}</div>${action}</div>`;
@@ -96,8 +99,7 @@ async function getPairingCode(id) {
     const d = await r.json();
     if (!r.ok) { out.textContent = d.error || 'Could not get a code.'; return; }
     out.innerHTML = `<div style="font-size:26px;font-weight:700;letter-spacing:2px;margin:4px 0">${d.code}</div>
-      On the MK15 open <b>${location.host}/rc</b> and follow the steps. Type this code when asked
-      (works once, for ${d.valid_minutes} minutes).`;
+      Type this code in the Agrocast Remote app on the MK15 (works once, for ${d.valid_minutes} minutes).`;
   } catch (e) { out.textContent = 'Could not reach the server.'; }
 }
 

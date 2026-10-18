@@ -62,7 +62,8 @@ def test_pairing_code_sets_up_an_mk15_once(central):
     cfg = pair(code["code"].replace("-", " "))           # spaces/dashes don't matter
     assert cfg.status_code == 200
     agent = cfg.json()
-    assert set(agent) == {"central_url", "client", "camera_id", "device_token"}
+    assert set(agent) == {"central_url", "client", "camera_id", "device_token", "camera_name", "client_name"}
+    assert agent["camera_name"] == "Drone"
     d = central.http.get("/api/discover/remote", params={"client": "acme", "camera": "cam_drone"},
                          headers={"X-Device-Token": agent["device_token"]})
     assert d.json()["server_state"] == "running"
@@ -124,16 +125,31 @@ def test_admin_gets_setup_file_and_pairing_code_too(central):
     assert central.post(f"/admin/api/devices/{pc['id']}/pairing-code").status_code == 400   # PCs don't pair
 
 
-def test_mk15_page_and_script_are_served(central):
-    page = central.http.get("/rc/")
-    assert page.status_code == 200 and "f-droid.org/packages/com.termux.boot" in page.text
+def test_mk15_setup_script_is_still_served_as_a_fallback(central):
+    assert central.http.get("/rc/").status_code == 404          # no separate setup page any more
     script = central.http.get("/rc.sh").text
     assert 'CENTRAL="https://central.test"' in script and "/api/pair" in script and "\r\n" not in script
     assert "read -r CODE < /dev/tty" in script
 
 
 def test_pages_work_without_the_trailing_slash(central):
-    for name in ("rc", "admin", "portal"):
+    for name in ("admin", "portal"):
         r = central.http.get(f"/{name}", follow_redirects=False)
         assert r.status_code in (302, 307) and r.headers["location"] == f"/{name}/"
         assert central.http.get(f"/{name}").status_code == 200
+
+
+def test_remote_app_download_for_signed_in_clients_and_admins(central):
+    central.setup_client()
+    devices_for(central)                                       # signed in as the client
+    assert central.http.get("/api/portal/remote-app.apk").status_code == 503     # not uploaded yet
+    os.makedirs(os.path.dirname(central.settings.remote_apk), exist_ok=True)
+    with open(central.settings.remote_apk, "wb") as f:
+        f.write(b"PK-apk")
+    r = central.http.get("/api/portal/remote-app.apk")
+    assert r.status_code == 200 and r.content == b"PK-apk"
+    assert r.headers["content-type"] == "application/vnd.android.package-archive"
+    central.http.cookies.clear()
+    assert central.http.get("/api/portal/remote-app.apk").status_code == 401
+    central.login()
+    assert central.http.get("/admin/api/remote-app.apk").status_code == 200
