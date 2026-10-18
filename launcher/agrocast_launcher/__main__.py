@@ -101,7 +101,9 @@ def work(win):
         win.say("OBS is already open. Close it, then start this again.")
         return
 
-    capture = setup.pick_capture(setup.capture_devices())
+    paths = setup.video_devices_with_paths()
+    capture = setup.pick_capture(list(paths) or setup.capture_devices())
+    capture_id = setup.device_id(capture, paths)
     if capture:
         win.say(f"Video from: {capture}")
     else:
@@ -109,7 +111,7 @@ def work(win):
 
     process = obs.ObsProcess(exe, portable)
     launcher = Launcher(cfg, discovery.ask, process,
-                        partial(obs.write_profile, obs.config_dir(exe, portable), capture_name=capture), win.say)
+                        partial(obs.write_profile, obs.config_dir(exe, portable), capture_id=capture_id), win.say)
     win.say("Looking for the video server...")
     try:
         while not win.stop.is_set() and not launcher.done:

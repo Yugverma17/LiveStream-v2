@@ -72,7 +72,7 @@ def _write_json(path, data):
     os.replace(tmp, path)
 
 
-def write_profile(cfg_dir, server, stream_key, capture_name=None):
+def write_profile(cfg_dir, server, stream_key, capture_name=None, capture_id=None):
     """Returns True on the very first setup (so the launcher can show the one-time tip)."""
     prof = os.path.join(cfg_dir, "basic", "profiles", PROFILE)
     os.makedirs(prof, exist_ok=True)
@@ -92,7 +92,7 @@ def write_profile(cfg_dir, server, stream_key, capture_name=None):
     _write_json(os.path.join(prof, "service.json"),
                 {"type": "rtmp_custom", "settings": {"server": server, "key": stream_key,
                                                      "use_auth": False, "bwtest": False}})
-    _ensure_scene(cfg_dir, capture_name)
+    _ensure_scene(cfg_dir, capture_id or (f"{capture_name}:" if capture_name else None))
     _skip_first_run_wizard(cfg_dir)
     return first
 
@@ -112,11 +112,11 @@ def looks_like_webcam(device_id):
     return any(w in (device_id or "").lower() for w in WEBCAM_WORDS)
 
 
-def _ensure_scene(cfg_dir, capture_name=None):
+def _ensure_scene(cfg_dir, capture_id=None):
     scenes = os.path.join(cfg_dir, "basic", "scenes")
     path = os.path.join(scenes, f"{COLLECTION}.json")
     if os.path.exists(path):
-        _fix_capture_device(path, capture_name)
+        _fix_capture_device(path, capture_id)
         return
     os.makedirs(scenes, exist_ok=True)
     cam, scene = str(uuid.uuid4()), str(uuid.uuid4())
@@ -125,8 +125,8 @@ def _ensure_scene(cfg_dir, capture_name=None):
         "scene_order": [{"name": "Drone"}],
         "sources": [
             {"id": "dshow_input", "versioned_id": "dshow_input", "name": "Capture card", "uuid": cam,
-             # OBS stores a device as "name:path"; with the name alone it finds the device by name
-             "settings": {"video_device_id": f"{capture_name}:"} if capture_name else {},
+             # OBS stores a device as "name:path"; it needs the path to open it
+             "settings": {"video_device_id": capture_id} if capture_id else {},
              "enabled": True, "flags": 0, "volume": 1.0, "mixers": 255, "muted": False},
             {"id": "scene", "versioned_id": "scene", "name": "Drone", "uuid": scene, "enabled": True,
              "flags": 0, "volume": 1.0, "mixers": 0, "muted": False,
@@ -138,11 +138,13 @@ def _ensure_scene(cfg_dir, capture_name=None):
     })
 
 
-def _fix_capture_device(path, capture_name):
-    """An existing scene with no device, or a laptop webcam, gets the capture card. A device
-    someone chose that isn't a webcam is left alone."""
-    if not capture_name:
+def _fix_capture_device(path, capture_id):
+    """An existing scene with no device, a laptop webcam, or our capture card without its path
+    (which OBS can't open) gets the capture card's full id. A device someone chose that isn't
+    a webcam is left alone."""
+    if not capture_id:
         return False
+    capture_name, _, capture_path = capture_id.partition(":")
     try:
         with open(path, encoding="utf-8") as f:
             scene = json.load(f)
@@ -153,10 +155,12 @@ def _fix_capture_device(path, capture_name):
         if src.get("id") != "dshow_input" or src.get("name") != "Capture card":
             continue
         current = (src.get("settings") or {}).get("video_device_id", "")
-        if current.split(":")[0] == capture_name:
+        cur_name, _, cur_path = current.partition(":")
+        if current == capture_id:
             continue
-        if not current or looks_like_webcam(current):
-            src.setdefault("settings", {})["video_device_id"] = f"{capture_name}:"
+        same_device_missing_path = cur_name == capture_name and not cur_path and capture_path
+        if not current or looks_like_webcam(current) or same_device_missing_path:
+            src.setdefault("settings", {})["video_device_id"] = capture_id
             changed = True
     if changed:
         _write_json(path, scene)

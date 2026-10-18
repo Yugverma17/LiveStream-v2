@@ -245,3 +245,19 @@ def test_older_profile_gets_the_lighter_720p_settings_once(tmp_path):
     (prof / "basic.ini").write_text((prof / "basic.ini").read_text() + "\n[Custom]\nMine=1\n")
     obs.write_profile(str(tmp_path), "rtmp://1.1.1.1:1935/", "k")
     assert "Mine=1" in (prof / "basic.ini").read_text()                          # only once per change
+
+
+def test_registry_key_becomes_the_directshow_path():
+    key = "##?#USB#VID_345F&PID_2130&MI_00#6&3a002315&0&0000#{65e8773d-8f56-11d0-a3b9-00a0c9223196}"
+    expected = r"\\?\usb#vid_345f&pid_2130&mi_00#6&3a002315&0&0000#{65e8773d-8f56-11d0-a3b9-00a0c9223196}\global"
+    assert pc_setup.interface_path(key) == expected
+    assert pc_setup.device_id("USB3 Video", {"USB3 Video": expected}) == "USB3 Video:" + expected
+    assert pc_setup.device_id("Other", {}) == "Other:" and pc_setup.device_id(None, {}) is None
+
+
+def test_name_only_device_from_the_first_version_gets_its_path(tmp_path):
+    obs.write_profile(str(tmp_path), "rtmp://1.1.1.1:1935/", "k", capture_name="USB3 Video")   # "USB3 Video:"
+    full = "USB3 Video:" + pc_setup.interface_path("##?#USB#VID_345F&PID_2130&MI_00#6&x&0&0000#{g}")
+    obs.write_profile(str(tmp_path), "rtmp://1.1.1.1:1935/", "k", capture_id=full)
+    scene = json.loads((tmp_path / "basic" / "scenes" / "Agrocast.json").read_text())
+    assert scene["sources"][0]["settings"]["video_device_id"] == full

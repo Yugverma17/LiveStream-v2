@@ -142,6 +142,52 @@ def _run_installer_elevated(path):
 
 
 # ------------------------------------------------------------------ capture card
+# DirectShow (what OBS uses) opens a device by its interface path, which Windows keeps in
+# the registry under the capture category; the video category tells video from audio.
+CAPTURE_CLASS = r"SYSTEM\CurrentControlSet\Control\DeviceClasses\{65e8773d-8f56-11d0-a3b9-00a0c9223196}"
+VIDEO_CLASS = r"SYSTEM\CurrentControlSet\Control\DeviceClasses\{6994ad05-93ef-11d0-a3cc-00a0c9223196}"
+
+
+def interface_path(key_name):
+    r"""'##?#USB#VID_..#{guid}' (registry) -> '\\?\usb#vid_..#{guid}\global' (DirectShow)."""
+    return "\\\\?\\" + key_name[4:].lower() + "\\global"
+
+
+def _instances(winreg, cls):
+    out = {}
+    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, cls) as root:
+        for i in range(winreg.QueryInfoKey(root)[0]):
+            name = winreg.EnumKey(root, i)
+            try:
+                with winreg.OpenKey(root, name) as k:
+                    inst = winreg.QueryValueEx(k, "DeviceInstance")[0]
+                try:
+                    with winreg.OpenKey(root, name + "\\#GLOBAL\\Device Parameters") as p:
+                        friendly = winreg.QueryValueEx(p, "FriendlyName")[0]
+                except OSError:
+                    friendly = ""
+            except OSError:
+                continue
+            out[inst.upper()] = (name, friendly)
+    return out
+
+
+def video_devices_with_paths(winreg=None):
+    """{friendly name: DirectShow path} for video capture devices (empty if unavailable)."""
+    try:
+        winreg = winreg or __import__("winreg")
+        capture, video = _instances(winreg, CAPTURE_CLASS), _instances(winreg, VIDEO_CLASS)
+    except (ImportError, OSError):
+        return {}
+    return {friendly: interface_path(key) for inst, (key, friendly) in capture.items()
+            if friendly and inst in video}
+
+
+def device_id(name, paths):
+    """What OBS stores for a device: 'name:path' (the path is what lets it open the device)."""
+    return f"{name}:{paths.get(name, '')}" if name else None
+
+
 def capture_devices():
     out = _ps("Get-CimInstance Win32_PnPEntity | Where-Object { $_.Status -eq 'OK' -and "
               "($_.PNPClass -in 'Camera','Image' -or ($_.PNPClass -eq 'MEDIA' -and $_.Name -match "
