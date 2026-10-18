@@ -169,8 +169,9 @@ until you move them over. The new portal is at `https://livestreamxk.com/portal/
 5. **Drone PC** (the client, or you): portal → **Download setup file** → run it on that
    drone's PC. It installs itself with a desktop shortcut, installs OBS if it's missing
    (Windows asks one "Yes"), finds the capture card and starts streaming.
-   **MK15**: portal → **Get pairing code**, then on the MK15 open `livestreamxk.com/rc` and
-   follow its four steps (two app installs, one short line, the 8-digit code).
+   **MK15**: on the MK15, open the portal → **Set up your drones** → **Download Agrocast
+   Remote app** → install it → open it → type the code from **Get pairing code** → Allow.
+   It shows "Connected - Drone 1" and starts by itself at every power-on.
 6. Check in the admin room: video, AI and remote lights turn green for that camera.
 7. Press **Stop**, then **Start** on the server. It comes back with a new IP; within a
    minute "IP in server config" shows **✓ synced**, and the remote, the laptop and the
@@ -189,6 +190,26 @@ ssh -i C:\keys\Agrocast.pem ubuntu@13.203.148.195 "sudo install -D -o agrocast-c
 
 New downloads get the new program; PCs already set up keep theirs until the client
 downloads the setup file again.
+
+### Building and updating the MK15 app (Agrocast Remote)
+
+Once per PC, the Android build tools (about 2 GB, checksums verified):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File rc\android\install-tools.ps1 -AcceptAndroidSdkLicense
+```
+
+Build, then upload it to central (the portal offers it to clients):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File rc\androiduild-app.ps1
+scp -i C:\keys\Agrocast.pem rc\android\dist\AgrocastRemote.apk ubuntu@13.203.148.195:/tmp/
+ssh -i C:\keys\Agrocast.pem ubuntu@13.203.148.195 "sudo install -D -o agrocast-central -m 644 /tmp/AgrocastRemote.apk /var/lib/agrocast-central/downloads/AgrocastRemote.apk"
+```
+
+**Back up `D:\Projects\Agrocast\keys`.** It holds the app's signing key: Android only installs
+an update of the app if it is signed with the same key. Gimbal code updates don't need a new
+app: the app downloads them from central by itself.
 
 ### Things to check on the first real run
 
