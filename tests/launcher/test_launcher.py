@@ -251,13 +251,23 @@ def test_registry_key_becomes_the_directshow_path():
     key = "##?#USB#VID_345F&PID_2130&MI_00#6&3a002315&0&0000#{65e8773d-8f56-11d0-a3b9-00a0c9223196}"
     expected = r"\\?\usb#vid_345f&pid_2130&mi_00#6&3a002315&0&0000#{65e8773d-8f56-11d0-a3b9-00a0c9223196}\global"
     assert pc_setup.interface_path(key) == expected
-    assert pc_setup.device_id("USB3 Video", {"USB3 Video": expected}) == "USB3 Video:" + expected
+    # OBS escapes '#' as '#22' (checked against an id OBS saved itself on the test PC)
+    assert pc_setup.device_id("USB3 Video", {"USB3 Video": expected}) == "USB3 Video:" + expected.replace("#", "#22")
     assert pc_setup.device_id("Other", {}) == "Other:" and pc_setup.device_id(None, {}) is None
 
 
 def test_name_only_device_from_the_first_version_gets_its_path(tmp_path):
     obs.write_profile(str(tmp_path), "rtmp://1.1.1.1:1935/", "k", capture_name="USB3 Video")   # "USB3 Video:"
-    full = "USB3 Video:" + pc_setup.interface_path("##?#USB#VID_345F&PID_2130&MI_00#6&x&0&0000#{g}")
+    full = pc_setup.device_id("USB3 Video", {"USB3 Video": pc_setup.interface_path("##?#USB#VID_345F&PID_2130&MI_00#6&x&0&0000#{g}")})
     obs.write_profile(str(tmp_path), "rtmp://1.1.1.1:1935/", "k", capture_id=full)
     scene = json.loads((tmp_path / "basic" / "scenes" / "Agrocast.json").read_text())
     assert scene["sources"][0]["settings"]["video_device_id"] == full
+
+
+def test_unescaped_path_from_the_previous_version_is_corrected(tmp_path):
+    raw = pc_setup.interface_path("##?#USB#VID_345F&PID_2130&MI_00#6&x&0&0000#{g}")
+    obs.write_profile(str(tmp_path), "rtmp://1.1.1.1:1935/", "k", capture_id="USB3 Video:" + raw)   # unescaped
+    good = pc_setup.device_id("USB3 Video", {"USB3 Video": raw})
+    obs.write_profile(str(tmp_path), "rtmp://1.1.1.1:1935/", "k", capture_id=good)
+    scene = json.loads((tmp_path / "basic" / "scenes" / "Agrocast.json").read_text())
+    assert scene["sources"][0]["settings"]["video_device_id"] == good and "#22" in good

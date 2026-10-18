@@ -158,7 +158,8 @@ def _fix_capture_device(path, capture_id):
         cur_name, _, cur_path = current.partition(":")
         if current == capture_id:
             continue
-        same_device_missing_path = cur_name == capture_name and not cur_path and capture_path
+        # our device written without its (correctly escaped) path by an earlier launcher
+        same_device_missing_path = cur_name == capture_name and capture_path and cur_path != capture_path
         if not current or looks_like_webcam(current) or same_device_missing_path:
             src.setdefault("settings", {})["video_device_id"] = capture_id
             changed = True

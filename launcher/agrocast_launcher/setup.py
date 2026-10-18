@@ -183,9 +183,15 @@ def video_devices_with_paths(winreg=None):
             if friendly and inst in video}
 
 
+def obs_encode(text):
+    """OBS escapes '#' and ':' inside a device's name and path (seen in OBS's own saved ids:
+    '...usb#22vid_3277&pid_0034...'); without this OBS can't match the device."""
+    return text.replace("#", "#22").replace(":", "#3A")
+
+
 def device_id(name, paths):
-    """What OBS stores for a device: 'name:path' (the path is what lets it open the device)."""
-    return f"{name}:{paths.get(name, '')}" if name else None
+    """What OBS stores for a device: 'name:path', each part escaped the way OBS does."""
+    return f"{obs_encode(name)}:{obs_encode(paths.get(name, ''))}" if name else None
 
 
 def capture_devices():
