@@ -57,7 +57,9 @@ else
   python3 -m venv /opt/agrocast/venv
   PY=/opt/agrocast/venv/bin/python
 fi
-ln -sfn "$PY" /opt/agrocast/python
+# a launcher, not a symlink: through a symlink Python wouldn't find its virtual environment
+printf '#!/bin/sh\nexec %s "$@"\n' "$PY" > /opt/agrocast/python
+chmod 755 /opt/agrocast/python
 "$PY" -m pip install --quiet --upgrade pip
 
 say "service definitions (they wait until the first deploy)"

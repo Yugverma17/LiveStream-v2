@@ -53,6 +53,17 @@ ROLE=$(grep '^AGROCAST_ROLE=' "$ETC/edge.env" | cut -d= -f2)
 say "role: $ROLE"
 
 # ---- 3. Python packages, only when the requirement lists changed
+# /opt/agrocast/python must be a small launcher, not a symlink: called through a symlink,
+# Python doesn't see its virtual environment and acts as the system Python (Ubuntu 24.04
+# then refuses pip). Images made before this fix have a symlink; turn it into a launcher.
+LAUNCHER="$ROOT/opt/agrocast/python"
+if [ -L "$LAUNCHER" ]; then
+  target=$(readlink "$LAUNCHER")
+  printf '#!/bin/sh\nexec %s "$@"\n' "$target" > "$LAUNCHER.new"
+  chmod 755 "$LAUNCHER.new"
+  mv -f "$LAUNCHER.new" "$LAUNCHER"
+  say "python launcher -> $target"
+fi
 reqs="$REL/edge/requirements-api.txt"
 [ "$ROLE" = "ai" ] && reqs="$reqs $REL/edge/requirements-gpu.txt"
 # shellcheck disable=SC2086
