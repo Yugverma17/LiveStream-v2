@@ -18,7 +18,7 @@ import time
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import security
@@ -91,15 +91,16 @@ def create_app(settings, registry=None, fleet=None, secrets=None, commands=None,
     app.include_router(admin_routes.build(registry, fleet, secrets, status, agent_releases, edge_releases, ops,
                                           signer, security.LoginThrottle(clock=clock), settings))
 
-    # the two web pages (plain files; their data comes from the APIs above)
+    # the web pages (plain files; their data comes from the APIs above). The sign-in page and
+    # client panel are the website itself, at "/" (and still at /portal/ for old links);
+    # "/" is mounted last so every API route and /admin/ match first.
     for name in ("admin", "portal"):
         folder = os.path.join(settings.web_dir, name)
         if os.path.isdir(folder):
             app.mount(f"/{name}", StaticFiles(directory=folder, html=True), name=name)
-
-    @app.get("/", include_in_schema=False)
-    def root():
-        return RedirectResponse("/portal/")
+    portal = os.path.join(settings.web_dir, "portal")
+    if os.path.isdir(portal):
+        app.mount("/", StaticFiles(directory=portal, html=True), name="site")
 
     app.state.registry, app.state.status, app.state.releases = registry, status, agent_releases
     app.state.edge_releases, app.state.ops, app.state.autostop = edge_releases, ops, autostop

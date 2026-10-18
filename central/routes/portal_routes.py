@@ -21,6 +21,7 @@ from ..edge_client import API_PORT, WHEP_PORT, EdgeUnreachable
 
 COOKIE = "agro_portal"
 SESSION_S = 12 * 3600
+MIN_PASSWORD = 10
 STREAM = re.compile(r"[A-Za-z0-9_\-]{1,40}")
 SAFE_PATH = re.compile(r"^[A-Za-z0-9_\-]+(/[A-Za-z0-9_\-]+)*$")
 API_TIMEOUT_S = 8
@@ -49,6 +50,26 @@ def build(registry, status, secrets, edge, signer, throttle, cookie_secure):
         response.set_cookie(COOKIE, signer.issue("portal", client_id, SESSION_S), max_age=SESSION_S,
                             httponly=True, secure=cookie_secure, samesite="lax", path="/api/portal")
         return {"status": "ok", "client": client_id}
+
+    @r.post("/password")
+    def change_password(request: Request, data=Depends(json_object), client_id=Depends(current_client)):
+        """The client changes their own password. Agrocast never needs to know it (admins open a
+        client's panel from the control room instead)."""
+        current, new = str(data.get("current", "")), str(data.get("new", ""))
+        key = (client_ip(request), "password", client_id)
+        if throttle.blocked(key):
+            error(429, "too many attempts, try again in a few minutes")
+        if not security.verify_password(current, registry.portal_password_hash(client_id)):
+            throttle.failed(key)
+            error(403, "current password is wrong")
+        if len(new) < MIN_PASSWORD:
+            error(400, f"use at least {MIN_PASSWORD} characters")
+        if new == current:
+            error(400, "the new password is the same as the old one")
+        throttle.succeeded(key)
+        registry.set_portal_password(client_id, security.hash_password(new))
+        registry.log(client_id, "change_own_password", client_id, client_ip(request))
+        return {"status": "ok"}
 
     @r.post("/logout")
     def logout(response: Response):

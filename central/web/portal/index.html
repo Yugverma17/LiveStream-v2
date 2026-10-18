@@ -103,6 +103,16 @@
         <button class="connect-btn" onclick="connectAll()">Reconnect All Cameras</button>
       </div>
 
+      <!-- ACCOUNT: the client sets their own password -->
+      <div class="sidebar-section">
+        <div class="section-hd">Your password</div>
+        <div class="field-group"><label>Current password</label><input type="password" id="pw-current" autocomplete="current-password"></div>
+        <div class="field-group"><label>New password (10+ characters)</label><input type="password" id="pw-new" autocomplete="new-password"></div>
+        <div class="field-group"><label>New password again</label><input type="password" id="pw-new2" autocomplete="new-password"></div>
+        <button class="connect-btn" onclick="changeMyPassword()">Change password</button>
+        <div id="pw-msg" style="margin-top:8px;font-size:12px"></div>
+      </div>
+
       <!-- CAMERA MANAGER -->
       <div class="sidebar-section">
         <div class="section-hd">Cameras</div>

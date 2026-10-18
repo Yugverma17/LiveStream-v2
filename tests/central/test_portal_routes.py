@@ -122,7 +122,10 @@ def test_pages_are_served_and_hold_no_secret_or_old_proxy(central):
     admin = central.http.get("/admin/")
     assert admin.status_code == 200 and "Control Room" in admin.text
     assert central.http.get("/admin/admin.js").status_code == 200
-    assert central.http.get("/", follow_redirects=False).headers["location"] == "/portal/"
+    home = central.http.get("/")                    # the website itself is the sign-in page
+    assert home.status_code == 200 and "Client ID" in home.text
+    assert central.http.get("/js/api.js").status_code == 200 and central.http.get("/css/portal.css").status_code == 200
+    assert central.http.get("/api/health").json() == {"status": "running"}      # API routes still win
 
 
 def test_one_sign_in_box_for_clients_and_admins(central):
@@ -149,3 +152,20 @@ def test_admin_opens_a_clients_panel(central):
     assert central.registry.audit()[0]["action"] == "open_client_panel"
     central.http.cookies.clear()
     assert central.post("/admin/api/clients/other/view-as").status_code == 401  # admins only
+
+
+def test_client_changes_own_password(central):
+    central.setup_client()
+    central.http.cookies.clear()
+    portal_login(central)
+    change = lambda cur, new: central.http.post("/api/portal/password", headers=H, json={"current": cur, "new": new})
+    assert change("wrong-password", "brand-new-pass-1").status_code == 403
+    assert change("acme-portal-pw", "short").status_code == 400
+    assert change("acme-portal-pw", "acme-portal-pw").status_code == 400
+    assert change("acme-portal-pw", "brand-new-pass-1").json() == {"status": "ok"}
+    central.http.cookies.clear()
+    assert portal_login(central).status_code == 401                              # old one no longer works
+    assert portal_login(central, password="brand-new-pass-1").status_code == 200
+    assert any(e["action"] == "change_own_password" for e in central.registry.audit(50))
+    central.http.cookies.clear()
+    assert change("brand-new-pass-1", "another-pass-22").status_code == 401       # must be signed in

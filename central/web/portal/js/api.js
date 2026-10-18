@@ -66,6 +66,23 @@ async function portalSession() {
   } catch (e) { return null; }
 }
 
+async function changeMyPassword() {
+  const msg = document.getElementById('pw-msg');
+  const cur = document.getElementById('pw-current').value, n1 = document.getElementById('pw-new').value,
+        n2 = document.getElementById('pw-new2').value;
+  const say = (text, ok) => { msg.textContent = text; msg.style.color = ok ? 'var(--green, #3ddc84)' : 'var(--red, #ff5c5c)'; };
+  if (n1 !== n2) return say('The two new passwords are different.');
+  if (n1.length < 10) return say('Use at least 10 characters.');
+  try {
+    const r = await fetch('/api/portal/password', {method: 'POST', headers: {'Content-Type': 'application/json'},
+                                                   body: JSON.stringify({current: cur, new: n1})});
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) return say(d.error || 'Could not change the password.');
+    ['pw-current', 'pw-new', 'pw-new2'].forEach(id => { document.getElementById(id).value = ''; });
+    say('Password changed. Use the new one next time you sign in.', true);
+  } catch (e) { say('Could not reach the server.'); }
+}
+
 async function portalLogout() {
   try { await fetch('/api/portal/logout', {method: 'POST'}); } catch (e) {}
   PORTAL = null;
