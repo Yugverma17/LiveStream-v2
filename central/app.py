@@ -18,7 +18,7 @@ import time
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import security
@@ -99,6 +99,9 @@ def create_app(settings, registry=None, fleet=None, secrets=None, commands=None,
     # the web pages (plain files; their data comes from the APIs above). The sign-in page and
     # client panel are the website itself, at "/" (and still at /portal/ for old links);
     # "/" is mounted last so every API route and /admin/ match first.
+    # "/rc" (as typed on a phone) and "/admin" without the slash: go to the page, not a 404
+    for name in ("admin", "portal", "rc"):
+        app.add_api_route(f"/{name}", lambda name=name: RedirectResponse(f"/{name}/"), include_in_schema=False)
     for name in ("admin", "portal", "rc"):
         folder = os.path.join(settings.web_dir, name)
         if os.path.isdir(folder):

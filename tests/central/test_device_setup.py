@@ -130,3 +130,10 @@ def test_mk15_page_and_script_are_served(central):
     script = central.http.get("/rc.sh").text
     assert 'CENTRAL="https://central.test"' in script and "/api/pair" in script and "\r\n" not in script
     assert "read -r CODE < /dev/tty" in script
+
+
+def test_pages_work_without_the_trailing_slash(central):
+    for name in ("rc", "admin", "portal"):
+        r = central.http.get(f"/{name}", follow_redirects=False)
+        assert r.status_code in (302, 307) and r.headers["location"] == f"/{name}/"
+        assert central.http.get(f"/{name}").status_code == 200
