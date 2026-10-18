@@ -175,7 +175,12 @@ class Operations:
             f"export AG_BUNDLE_URL='{base}/api/edge/bundle/{rel['version']}.tar.gz?t={token}'",
             f"export AG_CONFIG_URL='{base}/api/edge/config?t={token}'",
         ])
-        return head + "\n" + body
+        # SSM runs commands with /bin/sh (dash on Ubuntu), which rejects bash-only lines such
+        # as "set -o pipefail": hand the whole script to bash on its stdin. The quoted
+        # delimiter means nothing inside is expanded by sh first.
+        end = "AGROCAST_DEPLOY_SCRIPT_END"
+        assert end not in body
+        return f"exec bash <<'{end}'\n{head}\n{body}\n{end}\n"
 
     # ------------------------------------------------------------------ what the deploy script fetches
     def _link(self, token):

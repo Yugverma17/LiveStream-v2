@@ -234,3 +234,20 @@ def test_first_remote_publishes_the_agent_so_it_has_something_to_install(central
     m = central.http.get("/api/agent/manifest")
     assert m.status_code == 200 and len(m.json()["version"]) == 12
     assert any(e["action"] == "publish_agent" for e in central.registry.audit(100))
+
+
+def test_deploy_command_runs_under_plain_sh(central, tmp_path):
+    """SSM uses /bin/sh. The command must hand the script to bash, untouched by sh."""
+    import shutil
+    import subprocess
+    ids = central.setup_client()
+    ops = central.app.state.ops
+    script = ops.deploy_script(central.registry.server(ids["server_id"]), ops._current_edge("t"))
+    assert script.startswith("exec bash <<'AGROCAST_DEPLOY_SCRIPT_END'\n")
+    assert script.rstrip().endswith("AGROCAST_DEPLOY_SCRIPT_END")
+    assert "set -euo pipefail" in script
+    sh = shutil.which("sh") or r"C:\Program Files\Git\usr\bin\sh.exe"
+    # replace the body's work with a probe: does bash receive the exports and pipefail?
+    probe = script.split("\n", 1)[0] + "\nexport AG_VERSION=abc\nset -o pipefail && echo \"bash-ok $AG_VERSION\"\nAGROCAST_DEPLOY_SCRIPT_END\n"
+    out = subprocess.run([sh, "-c", probe], capture_output=True, text=True, timeout=30)
+    assert out.stdout.strip() == "bash-ok abc", out.stderr
