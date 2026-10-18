@@ -19,8 +19,15 @@ say() { echo "== $*"; }
 [ "$SRC" != "$APP/livestream" ] || { echo "run it from a freshly unpacked copy (e.g. /tmp/agrocast), not the installed one"; exit 1; }
 
 say "packages"
-if command -v apt-get >/dev/null; then
-  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3 python3-venv curl >/dev/null
+# Only installs what is missing, never upgrades: on a shared web server, upgrading the
+# system Python could affect the other sites.
+missing=""
+python3 -c "import venv, ensurepip" 2>/dev/null || missing="$missing python3-venv"
+command -v curl >/dev/null || missing="$missing curl"
+if [ -n "$missing" ]; then
+  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-upgrade $missing >/dev/null
+else
+  echo "   python3-venv and curl already present - nothing installed"
 fi
 
 say "service user and folders"
