@@ -14,6 +14,9 @@ ROLE="${1:-}"
 [ "$ROLE" = "live" ] || [ "$ROLE" = "ai" ] || { echo "usage: build-image.sh live|ai"; exit 1; }
 
 MEDIAMTX_VERSION="v1.9.3"
+# v1.9.3 ships no checksum file, so its SHA-256 is pinned here (file size 15346792 bytes,
+# matching the size GitHub lists for the release asset). A different file is refused.
+MEDIAMTX_SHA256="0b885dbfa4ef9c14cd00191c57d90d804255ff50403a28b85ceee7988c535b60"
 say() { echo "== $*"; }
 
 say "system packages"
@@ -33,8 +36,7 @@ tmp=$(mktemp -d)
 base="https://github.com/bluenviron/mediamtx/releases/download/$MEDIAMTX_VERSION"
 file="mediamtx_${MEDIAMTX_VERSION}_linux_amd64.tar.gz"
 curl -fsSL -o "$tmp/$file" "$base/$file"
-curl -fsSL -o "$tmp/checksums.sha256" "$base/checksums.sha256"
-( cd "$tmp" && grep " $file\$" checksums.sha256 | sha256sum -c - )
+echo "$MEDIAMTX_SHA256  $tmp/$file" | sha256sum -c - || { echo "mediamtx download does not match the pinned checksum"; exit 1; }
 tar -xzf "$tmp/$file" -C "$tmp" mediamtx
 install -m 755 "$tmp/mediamtx" /usr/local/bin/mediamtx
 rm -rf "$tmp"
