@@ -29,15 +29,21 @@ ApplyServiceSettings=true
 [Video]
 BaseCX=1920
 BaseCY=1080
-OutputCX=1920
-OutputCY=1080
+OutputCX=1280
+OutputCY=720
 FPSType=0
 FPSCommon=30
 """
 
-# low latency for live drone video: a keyframe every second, no B-frames
-STREAM_ENCODER = {"rate_control": "CBR", "bitrate": 4000, "keyint_sec": 1, "preset": "veryfast",
+# Low latency for live drone video: a keyframe every second, no B-frames (browsers' WebRTC
+# can't use them). 720p with x264 "superfast" so ordinary laptops (e.g. a 15 W i5) keep up;
+# 1080p "veryfast" overloaded one in the first real test.
+STREAM_ENCODER = {"rate_control": "CBR", "bitrate": 2500, "keyint_sec": 1, "preset": "superfast",
                   "profile": "high", "tune": "zerolatency", "x264opts": "bframes=0"}
+# Bumped when the settings above change, so PCs set up earlier get them too (only the
+# Agrocast profile is touched, and only once per change).
+PROFILE_VERSION = "2"
+WEBCAM_WORDS = ("webcam", "integrated", "front", "facetime", "user facing")
 
 
 def find_obs(app_dir):
@@ -71,10 +77,18 @@ def write_profile(cfg_dir, server, stream_key, capture_name=None):
     prof = os.path.join(cfg_dir, "basic", "profiles", PROFILE)
     os.makedirs(prof, exist_ok=True)
     first = not os.path.exists(os.path.join(prof, "basic.ini"))
-    if first:
+    marker = os.path.join(prof, "agrocast-profile-version.txt")
+    try:
+        with open(marker, encoding="utf-8") as f:
+            have = f.read().strip()
+    except OSError:
+        have = ""
+    if first or have != PROFILE_VERSION:
         with open(os.path.join(prof, "basic.ini"), "w", encoding="utf-8") as f:
             f.write(BASIC_INI.format(profile=PROFILE))
         _write_json(os.path.join(prof, "streamEncoder.json"), STREAM_ENCODER)
+        with open(marker, "w", encoding="utf-8") as f:
+            f.write(PROFILE_VERSION)
     _write_json(os.path.join(prof, "service.json"),
                 {"type": "rtmp_custom", "settings": {"server": server, "key": stream_key,
                                                      "use_auth": False, "bwtest": False}})
@@ -94,10 +108,15 @@ def _skip_first_run_wizard(cfg_dir):
                 f"SceneCollection={COLLECTION}\nSceneCollectionFile={COLLECTION}\n")
 
 
+def looks_like_webcam(device_id):
+    return any(w in (device_id or "").lower() for w in WEBCAM_WORDS)
+
+
 def _ensure_scene(cfg_dir, capture_name=None):
     scenes = os.path.join(cfg_dir, "basic", "scenes")
     path = os.path.join(scenes, f"{COLLECTION}.json")
     if os.path.exists(path):
+        _fix_capture_device(path, capture_name)
         return
     os.makedirs(scenes, exist_ok=True)
     cam, scene = str(uuid.uuid4()), str(uuid.uuid4())
@@ -117,6 +136,31 @@ def _ensure_scene(cfg_dir, capture_name=None):
                   "bounds_type": 2, "bounds": {"x": 1920, "y": 1080}, "bounds_align": 0}]}},
         ],
     })
+
+
+def _fix_capture_device(path, capture_name):
+    """An existing scene with no device, or a laptop webcam, gets the capture card. A device
+    someone chose that isn't a webcam is left alone."""
+    if not capture_name:
+        return False
+    try:
+        with open(path, encoding="utf-8") as f:
+            scene = json.load(f)
+    except (OSError, ValueError):
+        return False
+    changed = False
+    for src in scene.get("sources", []):
+        if src.get("id") != "dshow_input" or src.get("name") != "Capture card":
+            continue
+        current = (src.get("settings") or {}).get("video_device_id", "")
+        if current.split(":")[0] == capture_name:
+            continue
+        if not current or looks_like_webcam(current):
+            src.setdefault("settings", {})["video_device_id"] = f"{capture_name}:"
+            changed = True
+    if changed:
+        _write_json(path, scene)
+    return changed
 
 
 def is_running(name="obs64.exe"):

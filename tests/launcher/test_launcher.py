@@ -209,3 +209,39 @@ def test_obs_download_refuses_a_wrong_file(tmp_path):
     with pytest.raises(RuntimeError, match="checksum"):
         pc_setup.download_obs(lambda s: None, opener=lambda req, timeout: Fake(b"not obs"), dest_dir=str(tmp_path))
     assert os.listdir(tmp_path) == []                              # the bad file is deleted
+
+
+def test_this_pcs_devices_pick_the_capture_card():
+    # the two video devices Windows reported on the first real test PC
+    assert pc_setup.pick_capture(["USB3 Video", "USB2.0 HD UVC WebCam"]) == "USB3 Video"
+    assert pc_setup.pick_capture(["USB2.0 HD UVC WebCam", "USB3 Video"]) == "USB3 Video"
+
+
+def test_existing_scene_on_a_webcam_moves_to_the_capture_card(tmp_path):
+    obs.write_profile(str(tmp_path), "rtmp://1.1.1.1:1935/", "k")                  # scene made with no device
+    scene_file = tmp_path / "basic" / "scenes" / "Agrocast.json"
+    scene = json.loads(scene_file.read_text())
+    scene["sources"][0]["settings"] = {"video_device_id": "USB2.0 HD UVC WebCam:usb#vid_0c45"}
+    scene_file.write_text(json.dumps(scene))                                      # OBS chose the webcam
+    obs.write_profile(str(tmp_path), "rtmp://1.1.1.1:1935/", "k", capture_name="USB3 Video")
+    assert json.loads(scene_file.read_text())["sources"][0]["settings"]["video_device_id"] == "USB3 Video:"
+    # a non-webcam device someone picked on purpose is left alone
+    scene = json.loads(scene_file.read_text())
+    scene["sources"][0]["settings"] = {"video_device_id": "Cam Link 4K:usb#x"}
+    scene_file.write_text(json.dumps(scene))
+    obs.write_profile(str(tmp_path), "rtmp://1.1.1.1:1935/", "k", capture_name="USB3 Video")
+    assert json.loads(scene_file.read_text())["sources"][0]["settings"]["video_device_id"].startswith("Cam Link 4K:")
+
+
+def test_older_profile_gets_the_lighter_720p_settings_once(tmp_path):
+    prof = tmp_path / "basic" / "profiles" / "Agrocast"
+    prof.mkdir(parents=True)
+    (prof / "basic.ini").write_text("[Video]\nOutputCX=1920\nOutputCY=1080\n")      # made by an older launcher
+    (prof / "streamEncoder.json").write_text('{"bitrate": 4000, "preset": "veryfast"}')
+    obs.write_profile(str(tmp_path), "rtmp://1.1.1.1:1935/", "k")
+    assert "OutputCX=1280" in (prof / "basic.ini").read_text()
+    enc = json.loads((prof / "streamEncoder.json").read_text())
+    assert (enc["preset"], enc["bitrate"], enc["x264opts"]) == ("superfast", 2500, "bframes=0")
+    (prof / "basic.ini").write_text((prof / "basic.ini").read_text() + "\n[Custom]\nMine=1\n")
+    obs.write_profile(str(tmp_path), "rtmp://1.1.1.1:1935/", "k")
+    assert "Mine=1" in (prof / "basic.ini").read_text()                          # only once per change

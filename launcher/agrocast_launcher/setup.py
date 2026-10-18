@@ -22,8 +22,8 @@ OBS_URL = (f"https://github.com/obsproject/obs-studio/releases/download/{OBS_VER
            f"OBS-Studio-{OBS_VERSION}-Windows-x64-Installer.exe")
 OBS_SHA256 = "c3a0b880adbe64dc4bcb68f93016916ab5b55ae43fd227115287bf80257d92dc"   # published by GitHub
 OBS_SIZE = 159809104
-CAPTURE_WORDS = ("capture", "hdmi", "usb video", "cam link", "elgato", "av.io", "magewell", "ezcap",
-                 "grabber", "video", "uvc")
+CAPTURE_WORDS = ("capture", "hdmi", "usb3 video", "usb video", "cam link", "elgato", "av.io", "magewell",
+                 "ezcap", "grabber", "video", "uvc")
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
@@ -156,6 +156,7 @@ def pick_capture(devices):
         return None
     for word in CAPTURE_WORDS:
         for d in devices:
-            if word in d.lower() and "webcam" not in d.lower() and "integrated" not in d.lower():
+            if word in d.lower() and not obs.looks_like_webcam(d):
                 return d
-    return devices[0]
+    others = [d for d in devices if not obs.looks_like_webcam(d)]
+    return (others or devices)[0]
