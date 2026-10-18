@@ -58,10 +58,12 @@ val copyAgent by tasks.registering(Sync::class) {
     into(layout.buildDirectory.dir("agent-python/gimbal_agent"))
 }
 tasks.named("preBuild") { dependsOn(copyAgent) }
+tasks.matching { it.name.startsWith("merge") && it.name.endsWith("PythonSources") }
+    .configureEach { dependsOn(copyAgent) }
 
 chaquopy {
     defaultConfig {
-        version = "3.12"
+        version = "3.10"          // 3.10 runs on 32- and 64-bit Android (3.12 is 64-bit only)
         System.getenv("AGROCAST_BUILD_PYTHON")?.let { buildPython(it) }
         pip { install("requests") }
     }

@@ -12,7 +12,7 @@ $keys   = Join-Path $root "keys"
 $env:JAVA_HOME = (Get-ChildItem (Join-Path $tools "jdk") -Directory | Select-Object -First 1).FullName
 $env:ANDROID_HOME = Join-Path $tools "sdk"
 $env:ANDROID_SDK_ROOT = $env:ANDROID_HOME
-$env:AGROCAST_BUILD_PYTHON = (& py -3.12 -c "import sys; print(sys.executable)")
+$env:AGROCAST_BUILD_PYTHON = (& py -3.10 -c "import sys; print(sys.executable)")
 $gradle = (Get-ChildItem (Join-Path $tools "gradle") -Directory | Select-Object -First 1).FullName + "\bin\gradle.bat"
 
 # --- signing key, once
