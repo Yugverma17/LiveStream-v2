@@ -1,7 +1,8 @@
-"""AgrocastLauncher.exe: double-click, and the drone video goes live.
+"""Agrocast Live (the drone PC program): double-click, and the drone video goes live.
 
-A small window shows what's happening; the work runs on a background thread so the
-window never freezes.
+The first time, the downloaded setup file also installs itself with a desktop shortcut,
+installs OBS if needed and finds the capture card. A small window shows what's
+happening; the work runs on a background thread so the window never freezes.
 """
 
 import queue
@@ -11,7 +12,7 @@ import time
 import tkinter as tk
 from functools import partial
 
-from . import config, discovery, obs
+from . import config, discovery, obs, setup
 from .core import Launcher
 
 OBS_DOWNLOAD = "https://obsproject.com/download"
@@ -21,21 +22,45 @@ class Window:
     def __init__(self):
         self.root = tk.Tk()
         self.root.title("Agrocast Live")
-        self.root.geometry("520x300")
+        self.root.geometry("560x340")
         self.root.configure(bg="#0a0d10")
-        tk.Label(self.root, text="Agrocast Live", fg="#3ddc84", bg="#0a0d10",
-                 font=("Segoe UI", 16, "bold")).pack(anchor="w", padx=16, pady=(14, 4))
-        self.text = tk.Text(self.root, height=10, bg="#11161b", fg="#e6edf3", relief="flat",
+        self.heading = tk.Label(self.root, text="Agrocast Live", fg="#3ddc84", bg="#0a0d10",
+                                font=("Segoe UI", 16, "bold"))
+        self.heading.pack(anchor="w", padx=16, pady=(14, 4))
+        self.text = tk.Text(self.root, height=11, bg="#11161b", fg="#e6edf3", relief="flat",
                             font=("Consolas", 10), wrap="word")
         self.text.pack(fill="both", expand=True, padx=16)
-        tk.Button(self.root, text="Quit", command=self.quit).pack(anchor="e", padx=16, pady=10)
+        bar = tk.Frame(self.root, bg="#0a0d10")
+        bar.pack(fill="x", padx=16, pady=10)
+        self.autostart = tk.BooleanVar(value=False)
+        self.autostart_box = tk.Checkbutton(bar, text="Start streaming when this PC starts", variable=self.autostart,
+                                            bg="#0a0d10", fg="#e6edf3", selectcolor="#11161b",
+                                            activebackground="#0a0d10", activeforeground="#e6edf3",
+                                            command=self.toggle_autostart, state="disabled")
+        self.autostart_box.pack(side="left")
+        tk.Button(bar, text="Quit", command=self.quit).pack(side="right")
         self.lines = queue.Queue()
         self.stop = threading.Event()
+        self.cfg = self.installed = None
         self.root.protocol("WM_DELETE_WINDOW", self.quit)
         self.root.after(200, self.pump)
 
     def say(self, line):
         self.lines.put(f"{time.strftime('%H:%M:%S')}  {line}")
+
+    def ready(self, cfg, installed):
+        """Called from the worker once installed: enable the autostart box (via the UI thread)."""
+        def go():
+            self.cfg, self.installed = cfg, installed
+            self.heading.config(text=f"Agrocast Live - {cfg.camera_name or cfg.camera_id}")
+            self.autostart.set(setup.autostart_on(cfg))
+            self.autostart_box.config(state="normal")
+        self.root.after(0, go)
+
+    def toggle_autostart(self):
+        if self.cfg and self.installed:
+            setup.set_autostart(self.cfg, self.installed, self.autostart.get())
+            self.say("Will start with Windows." if self.autostart.get() else "Won't start with Windows.")
 
     def pump(self):
         while not self.lines.empty():
@@ -49,26 +74,43 @@ class Window:
 
 
 def work(win):
-    path = config.find_config()
-    if not path:
-        win.say(f"No {config.FILE_NAME} found. Put the file you got from Agrocast next to this program.")
-        return
     try:
-        cfg = config.load(path)
+        cfg, source = config.find()
     except (ValueError, OSError) as e:
-        win.say(f"Can't read {config.FILE_NAME}: {e}")
+        win.say(f"The setup file is damaged ({e}). Download it again from the Agrocast portal.")
         return
-    exe, portable = obs.find_obs(config.app_dir())
+    if not cfg:
+        win.say("This program has no drone settings. Download your drone PC setup from the Agrocast portal.")
+        return
+    win.say(f"{cfg.title}")
+
+    installed = sys.executable
+    if getattr(sys, "frozen", False):
+        try:
+            installed = setup.install_self(cfg)
+            win.say("Installed. Next time, use the 'Agrocast Live' shortcut on the desktop.")
+        except OSError as e:
+            win.say(f"(Couldn't install a copy: {e}. Running from here.)")
+    win.ready(cfg, installed)
+
+    exe, portable = setup.ensure_obs(win.say, config.app_dir())
     if not exe:
-        win.say(f"OBS Studio isn't installed. Install it from {OBS_DOWNLOAD} and start this again.")
+        win.say(f"Without OBS this can't stream. You can also install it from {OBS_DOWNLOAD}.")
         return
     if obs.is_running():
         win.say("OBS is already open. Close it, then start this again.")
         return
+
+    capture = setup.pick_capture(setup.capture_devices())
+    if capture:
+        win.say(f"Video from: {capture}")
+    else:
+        win.say("No capture card found yet. Plug it in; you can also choose it in OBS (double-click 'Capture card').")
+
     process = obs.ObsProcess(exe, portable)
     launcher = Launcher(cfg, discovery.ask, process,
-                        partial(obs.write_profile, obs.config_dir(exe, portable)), win.say)
-    win.say(f"Camera {cfg.camera_id} of {cfg.client}. Looking for the video server…")
+                        partial(obs.write_profile, obs.config_dir(exe, portable), capture_name=capture), win.say)
+    win.say("Looking for the video server...")
     try:
         while not win.stop.is_set() and not launcher.done:
             delay = launcher.step()

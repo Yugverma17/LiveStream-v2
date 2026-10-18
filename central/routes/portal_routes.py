@@ -16,7 +16,7 @@ from starlette.concurrency import run_in_threadpool
 
 from .. import security
 from ..cloud import CloudError
-from ..deps import client_ip, error, json_object, limited_body, same_site_only
+from ..deps import client_ip, error, exe_response, json_object, limited_body, same_site_only, user_errors
 from ..edge_client import API_PORT, WHEP_PORT, EdgeUnreachable
 
 COOKIE = "agro_portal"
@@ -28,7 +28,7 @@ API_TIMEOUT_S = 8
 WHEP_TIMEOUT_S = 12            # WHEP handshakes can take ~10 s (same as proxy.php)
 
 
-def build(registry, status, secrets, edge, signer, throttle, cookie_secure):
+def build(registry, status, secrets, edge, signer, throttle, cookie_secure, setup=None):
     r = APIRouter(prefix="/api/portal", dependencies=[Depends(same_site_only)])
 
     def current_client(request: Request):
@@ -70,6 +70,37 @@ def build(registry, status, secrets, edge, signer, throttle, cookie_secure):
         registry.set_portal_password(client_id, security.hash_password(new))
         registry.log(client_id, "change_own_password", client_id, client_ip(request))
         return {"status": "ok"}
+
+    # ---------------------------------------------------------------- setting up the client's devices
+    def own_device(client_id, device_id):
+        dev = registry.device(device_id)
+        if not dev or dev["client_id"] != client_id or dev["revoked_at"]:
+            error(404, "no such device")
+        return dev
+
+    @r.get("/devices")
+    def devices(client_id=Depends(current_client)):
+        """The drone PCs and MK15 remotes Agrocast prepared for this client."""
+        cams = {c["camera_id"]: c["name"] for c in registry.cameras(client_id)}
+        return {"devices": [{"id": d["id"], "kind": d["kind"], "label": d["label"], "camera_id": d["camera_id"],
+                             "camera_name": cams.get(d["camera_id"], d["camera_id"]), "last_seen": d["last_seen"],
+                             "ready": bool(registry.device_nonce(d["id"]))}
+                            for d in registry.devices(client_id) if not d["revoked_at"]]}
+
+    @r.get("/devices/{device_id}/setup.exe")
+    def device_setup_exe(device_id: int, client_id=Depends(current_client)):
+        with user_errors():
+            name, data = setup.setup_exe(own_device(client_id, device_id))
+        registry.log(client_id, "download_pc_setup", client_id, f"#{device_id}")
+        return exe_response(name, data)
+
+    @r.post("/devices/{device_id}/pairing-code")
+    def device_pairing_code(device_id: int, client_id=Depends(current_client)):
+        dev = own_device(client_id, device_id)
+        with user_errors():
+            out = setup.pairing_code(dev, client_id)
+        registry.log(client_id, "pairing_code", client_id, f"MK15 #{device_id} {dev['camera_id']}")
+        return out
 
     @r.post("/logout")
     def logout(response: Response):

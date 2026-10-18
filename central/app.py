@@ -29,7 +29,9 @@ from .jobs import Jobs
 from .operations import Operations
 from .registry import Registry
 from .releases import AgentReleases, EdgeReleases
-from .routes import admin_routes, agent_routes, discover_routes, edge_routes, login_routes, portal_routes
+from .device_setup import DeviceSetup
+from .routes import (admin_routes, agent_routes, discover_routes, edge_routes, login_routes, pair_routes,
+                     portal_routes)
 from .status import StatusService
 
 log = logging.getLogger("central")
@@ -53,6 +55,7 @@ def create_app(settings, registry=None, fleet=None, secrets=None, commands=None,
     ops = Operations(registry, fleet, secrets, commands, edge_releases, signer, jobs, status, settings,
                      sleep=sleep, clock=clock)
     autostop = AutoStop(registry, status, fleet, clock=clock)
+    setup = DeviceSetup(registry, signer.key, settings)
     ticker = Ticker(autostop.tick, every_s=60)
 
     @asynccontextmanager
@@ -87,14 +90,16 @@ def create_app(settings, registry=None, fleet=None, secrets=None, commands=None,
     app.include_router(login_routes.build(registry, signer, security.LoginThrottle(clock=clock),
                                           settings.cookie_secure))
     app.include_router(portal_routes.build(registry, status, secrets, edge, signer,
-                                           security.LoginThrottle(clock=clock), settings.cookie_secure))
+                                           security.LoginThrottle(clock=clock), settings.cookie_secure, setup))
+    app.include_router(pair_routes.build(setup, security.LoginThrottle(max_failures=10, clock=clock),
+                                         settings.termux_dir, settings.public_url))
     app.include_router(admin_routes.build(registry, fleet, secrets, status, agent_releases, edge_releases, ops,
-                                          signer, security.LoginThrottle(clock=clock), settings))
+                                          signer, security.LoginThrottle(clock=clock), settings, setup))
 
     # the web pages (plain files; their data comes from the APIs above). The sign-in page and
     # client panel are the website itself, at "/" (and still at /portal/ for old links);
     # "/" is mounted last so every API route and /admin/ match first.
-    for name in ("admin", "portal"):
+    for name in ("admin", "portal", "rc"):
         folder = os.path.join(settings.web_dir, name)
         if os.path.isdir(folder):
             app.mount(f"/{name}", StaticFiles(directory=folder, html=True), name=name)

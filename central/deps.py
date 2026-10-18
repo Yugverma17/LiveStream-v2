@@ -54,6 +54,12 @@ def client_ip(request: Request):
     return fwd.split(",")[-1].strip() if fwd else (request.client.host if request.client else "?")
 
 
+def exe_response(name, data):
+    from fastapi.responses import Response
+    return Response(content=data, media_type="application/vnd.microsoft.portable-executable",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"', "Cache-Control": "no-store"})
+
+
 @contextmanager
 def user_errors():
     """Turn expected failures into clear 4xx/503 replies instead of a 500."""
@@ -67,3 +73,5 @@ def user_errors():
         error(409, "already exists")
     except CloudError as e:
         error(503, f"AWS: {e}")
+    except FileNotFoundError as e:
+        error(503, str(e))

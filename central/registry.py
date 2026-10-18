@@ -45,7 +45,12 @@ CREATE TABLE IF NOT EXISTS devices (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     client_id TEXT NOT NULL REFERENCES clients(id), camera_id TEXT NOT NULL,
     kind TEXT NOT NULL, label TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE,
-    created_at REAL NOT NULL, last_seen REAL, revoked_at REAL
+    created_at REAL NOT NULL, last_seen REAL, revoked_at REAL,
+    nonce TEXT          -- lets central make the same token again for a re-download
+);
+CREATE TABLE IF NOT EXISTS pairings (
+    code_hash TEXT PRIMARY KEY, device_id INTEGER NOT NULL REFERENCES devices(id),
+    created_at REAL NOT NULL, expires_at REAL NOT NULL, used_at REAL, created_by TEXT
 );
 CREATE TABLE IF NOT EXISTS releases (
     component TEXT NOT NULL, version TEXT NOT NULL, sha256 TEXT NOT NULL, size INTEGER NOT NULL,
@@ -85,7 +90,8 @@ class Registry:
         """Databases made by an older version get the new columns (data is kept)."""
         wanted = {"clients": ["edge_version TEXT", "agent_version TEXT", "auto_stop_minutes INTEGER"],
                   "servers": ["deployed_version TEXT", "deployed_at REAL"],
-                  "releases": ["client_id TEXT", "based_on TEXT", "note TEXT"]}
+                  "releases": ["client_id TEXT", "based_on TEXT", "note TEXT"],
+                  "devices": ["nonce TEXT"]}
         for table, cols in wanted.items():
             have = {r[1] for r in self._db.execute(f"PRAGMA table_info({table})")}
             for col in cols:
@@ -204,17 +210,40 @@ class Registry:
         return self._all("SELECT * FROM cameras WHERE client_id=? ORDER BY camera_id", (client_id,))
 
     # ---------------------------------------------------------------- devices
-    def add_device(self, client_id, camera_id, kind, label, token_hash):
+    def add_device(self, client_id, camera_id, kind, label, token_hash, nonce=None):
         if kind not in DEVICE_KINDS:
             raise ValueError(f"kind must be one of {DEVICE_KINDS}")
         if not self.camera(client_id, camera_id):
             raise ValueError("add the camera first")
         with self._tx() as db:
-            cur = db.execute("INSERT INTO devices (client_id, camera_id, kind, label, token_hash, created_at) "
-                             "VALUES (?,?,?,?,?,?)",
-                             (client_id, camera_id, kind, (label or kind).strip()[:80], token_hash, self.clock()))
+            cur = db.execute("INSERT INTO devices (client_id, camera_id, kind, label, token_hash, created_at, nonce) "
+                             "VALUES (?,?,?,?,?,?,?)",
+                             (client_id, camera_id, kind, (label or kind).strip()[:80], token_hash, self.clock(), nonce))
             device_id = cur.lastrowid
         return self.device(device_id)
+
+    def device_nonce(self, device_id):
+        row = self._one("SELECT nonce FROM devices WHERE id=? AND revoked_at IS NULL", (device_id,))
+        return row["nonce"] if row else None
+
+    # ---------------------------------------------------------------- pairing codes (MK15 setup)
+    def add_pairing(self, code_hash, device_id, ttl_s, created_by):
+        now = self.clock()
+        with self._tx() as db:
+            db.execute("INSERT INTO pairings VALUES (?,?,?,?,?,?)",
+                       (code_hash, device_id, now, now + ttl_s, None, created_by))
+
+    def use_pairing(self, code_hash):
+        """The device id for a valid code, and marks it used; None if unknown, used or expired."""
+        now = self.clock()
+        with self._tx() as db:
+            row = db.execute("SELECT p.device_id FROM pairings p JOIN devices d ON d.id = p.device_id "
+                             "WHERE p.code_hash=? AND p.used_at IS NULL AND p.expires_at > ? "
+                             "AND d.revoked_at IS NULL", (code_hash, now)).fetchone()
+            if not row:
+                return None
+            db.execute("UPDATE pairings SET used_at=? WHERE code_hash=?", (now, code_hash))
+            return row[0]
 
     def device(self, device_id):
         return self._one("SELECT id, client_id, camera_id, kind, label, created_at, last_seen, revoked_at "

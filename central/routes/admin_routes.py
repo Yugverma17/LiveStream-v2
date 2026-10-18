@@ -25,7 +25,7 @@ the audit log (who, what, when).
 from fastapi import APIRouter, Depends, Request, Response
 
 from .. import security, sizing
-from ..deps import client_ip, error, json_object, same_site_only, user_errors
+from ..deps import client_ip, error, exe_response, json_object, same_site_only, user_errors
 from ..registry import INSTANCE_ID
 
 COOKIE = "agro_admin"
@@ -33,7 +33,7 @@ SESSION_S = 8 * 3600
 MIN_PASSWORD = 10
 
 
-def build(registry, fleet, secrets, status, releases, edge_releases, ops, signer, throttle, settings):
+def build(registry, fleet, secrets, status, releases, edge_releases, ops, signer, throttle, settings, setup):
     r = APIRouter(prefix="/admin/api", dependencies=[Depends(same_site_only)])
 
     def admin(request: Request):
@@ -132,10 +132,9 @@ def build(registry, fleet, secrets, status, releases, edge_releases, ops, signer
     @r.post("/clients/{client_id}/devices")
     def add_device(client_id: str, data=Depends(json_object), user=Depends(admin)):
         client_or_404(client_id)
-        token = security.new_device_token()
         with user_errors():
-            dev = registry.add_device(client_id, str(data.get("camera_id", "")), data.get("kind"),
-                                      data.get("label"), security.token_hash(token))
+            dev, token = setup.create_device(client_id, str(data.get("camera_id", "")), data.get("kind"),
+                                             data.get("label"))
         registry.log(user, "add_device", client_id, f"{dev['kind']} #{dev['id']} {dev['camera_id']}")
         out = {**dev, "token": token, "note": "shown once - copy it now"}
         if dev["kind"] == "remote":
@@ -148,6 +147,26 @@ def build(registry, fleet, secrets, status, releases, edge_releases, ops, signer
         else:                                   # saved next to the launcher as agrocast-launcher.json
             out["launcher_config"] = {"central_url": settings.public_url, "client": client_id,
                                       "camera_id": dev["camera_id"], "device_token": token}
+        return out
+
+    def device_or_404(device_id):
+        dev = registry.device(device_id)
+        if not dev:
+            error(404, "no such device")
+        return dev
+
+    @r.get("/devices/{device_id}/setup.exe")
+    def device_setup_exe(device_id: int, user=Depends(admin)):
+        with user_errors():
+            name, data = setup.setup_exe(device_or_404(device_id))
+        return exe_response(name, data)
+
+    @r.post("/devices/{device_id}/pairing-code")
+    def device_pairing_code(device_id: int, user=Depends(admin)):
+        dev = device_or_404(device_id)
+        with user_errors():
+            out = setup.pairing_code(dev, user)
+        registry.log(user, "pairing_code", dev["client_id"], f"MK15 #{device_id} {dev['camera_id']}")
         return out
 
     @r.post("/devices/{device_id}/revoke")

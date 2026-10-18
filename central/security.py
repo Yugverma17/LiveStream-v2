@@ -43,6 +43,28 @@ def new_device_token() -> str:
     return "agd_" + secrets.token_urlsafe(32)
 
 
+def new_device_nonce() -> str:
+    return secrets.token_hex(16)
+
+
+def device_token(key: bytes, nonce: str) -> str:
+    """A device's token, made again from central's key and the device's stored nonce, so a
+    client can re-download their drone PC setup later. Only the token's hash is stored."""
+    digest = hmac.new(key, f"agrocast-device:{nonce}".encode(), hashlib.sha256).digest()
+    return "agd_" + base64.urlsafe_b64encode(digest).decode().rstrip("=")
+
+
+def new_pairing_code() -> str:
+    """8 digits, easy to type on a remote: 1234-5678. Used once, expires in minutes."""
+    n = secrets.randbelow(10 ** 8)
+    return f"{n // 10000:04d}-{n % 10000:04d}"
+
+
+def normalize_pairing_code(code) -> str:
+    digits = "".join(ch for ch in str(code or "") if ch.isdigit())
+    return f"{digits[:4]}-{digits[4:]}" if len(digits) == 8 else ""
+
+
 def new_api_key() -> str:
     return "agk_" + secrets.token_urlsafe(32)
 

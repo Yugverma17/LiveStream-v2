@@ -159,3 +159,53 @@ def test_discovery_against_running_central(tmp_path, aws):
     finally:
         server.should_exit = True
     assert discovery.ask(config.LauncherConfig("http://127.0.0.1:1", "a", "b", "c"), timeout=2).status == "unreachable"
+
+
+# ------------------------------------------------------------------ one-file setup
+from launcher.agrocast_launcher import setup as pc_setup
+
+
+def test_settings_built_into_the_exe_win_over_a_json(tmp_path):
+    exe = tmp_path / "Agrocast-Setup.exe"
+    exe.write_bytes(b"MZ" + b"\0" * 5000 + b'AGROCAST-CONFIG:{"central_url": "https://c/", "client": "acme", '
+                    b'"camera_id": "cam_drone2", "device_token": "agd_x", "camera_name": "Drone 2"}')
+    (tmp_path / config.FILE_NAME).write_text(json.dumps({"central_url": "https://c", "client": "zzz",
+                                                         "camera_id": "cam_drone", "device_token": "agd_y"}))
+    cfg, source = config.find(str(tmp_path), exe_path=str(exe))
+    assert source == "embedded" and cfg.camera_id == "cam_drone2" and cfg.title == "acme - Drone 2"
+    cfg, source = config.find(str(tmp_path), exe_path=str(tmp_path / "missing.exe"))
+    assert cfg.client == "zzz"                                    # falls back to the json file
+
+
+def test_capture_card_choice():
+    assert pc_setup.pick_capture([]) is None
+    assert pc_setup.pick_capture(["Integrated Camera", "USB Video"]) == "USB Video"
+    assert pc_setup.pick_capture(["HD Webcam", "Cam Link 4K"]) == "Cam Link 4K"
+    assert pc_setup.pick_capture(["Integrated Webcam"]) == "Integrated Webcam"     # the only one
+
+
+def test_scene_uses_the_found_capture_card(tmp_path):
+    obs.write_profile(str(tmp_path), "rtmp://1.1.1.1:1935/", "k", capture_name="USB Video")
+    scene = json.loads((tmp_path / "basic" / "scenes" / "Agrocast.json").read_text())
+    assert scene["sources"][0]["settings"] == {"video_device_id": "USB Video:"}
+
+
+def test_obs_is_installed_when_missing(tmp_path, monkeypatch):
+    said, ran = [], []
+    found = iter([(None, False), ("C:/obs/obs64.exe", False)])
+    monkeypatch.setattr(pc_setup.obs, "find_obs", lambda d: next(found))
+    exe, _ = pc_setup.ensure_obs(said.append, str(tmp_path), download=lambda say: "C:/tmp/obs-setup.exe",
+                                 run_installer=ran.append)
+    assert exe == "C:/obs/obs64.exe" and ran == ["C:/tmp/obs-setup.exe"]
+    assert any("click Yes" in s for s in said)
+
+
+def test_obs_download_refuses_a_wrong_file(tmp_path):
+    import io
+
+    class Fake(io.BytesIO):
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+    with pytest.raises(RuntimeError, match="checksum"):
+        pc_setup.download_obs(lambda s: None, opener=lambda req, timeout: Fake(b"not obs"), dest_dir=str(tmp_path))
+    assert os.listdir(tmp_path) == []                              # the bad file is deleted

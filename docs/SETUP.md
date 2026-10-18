@@ -164,18 +164,31 @@ until you move them over. The new portal is at `https://livestreamxk.com/portal/
    server, pip takes 5-10 minutes), the job turns green.
 2. If the job fails, open it: the log shows the exact step. **Logs** shows any service.
 3. **Portal password** → give the client their ID and password.
-4. **Remote**: on the MK15 install Termux and Termux:Boot (from F-Droid or GitHub, not
-   the Play Store), open Termux once, paste the install line from **+ Remote**.
-5. **Laptop**: install OBS Studio, put `AgrocastLauncher.exe` (from
-   `launcher\build.ps1`) and the downloaded `agrocast-launcher.json` in one folder,
-   double-click the exe. First time only: in OBS, double-click "Capture card" and pick
-   the capture device.
+4. **+ Remote / OBS laptop** for each drone: one **OBS laptop** and one **MK15 remote**.
+   They appear in the client's portal under **Set up your drones**.
+5. **Drone PC** (the client, or you): portal → **Download setup file** → run it on that
+   drone's PC. It installs itself with a desktop shortcut, installs OBS if it's missing
+   (Windows asks one "Yes"), finds the capture card and starts streaming.
+   **MK15**: portal → **Get pairing code**, then on the MK15 open `livestreamxk.com/rc` and
+   follow its four steps (two app installs, one short line, the 8-digit code).
 6. Check in the admin room: video, AI and remote lights turn green for that camera.
 7. Press **Stop**, then **Start** on the server. It comes back with a new IP; within a
    minute "IP in server config" shows **✓ synced**, and the remote, the laptop and the
    website carry on with the new IP by themselves.
 8. **Code** on the client's page: open a file, change it, **Save as <client>'s version**,
    then **Deploy this client's code to its servers**. Only this client changes.
+
+### Updating the drone PC program
+
+After changing the launcher: build it (`launcheruild.ps1`), then put it on central:
+
+```powershell
+scp -i C:\keys\Agrocast.pem launcher\dist\AgrocastLauncher.exe ubuntu@13.203.148.195:/tmp/
+ssh -i C:\keys\Agrocast.pem ubuntu@13.203.148.195 "sudo install -D -o agrocast-central -m 644 /tmp/AgrocastLauncher.exe /var/lib/agrocast-central/downloads/AgrocastLauncher.exe"
+```
+
+New downloads get the new program; PCs already set up keep theirs until the client
+downloads the setup file again.
 
 ### Things to check on the first real run
 

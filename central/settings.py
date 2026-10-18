@@ -29,6 +29,12 @@ class CentralSettings:
         return os.path.join(self.state_dir, "central.db")
 
     @property
+    def launcher_exe(self):
+        # the generic AgrocastLauncher.exe (built on Windows with launcher/build.ps1, then
+        # uploaded here); each download gets one device's settings appended
+        return os.path.join(self.state_dir, "downloads", "AgrocastLauncher.exe")
+
+    @property
     def releases_dir(self):
         return os.path.join(self.state_dir, "releases")
 

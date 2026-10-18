@@ -7,4 +7,4 @@ $py = ".venv\Scripts\python.exe"
     --distpath launcher\dist --workpath launcher\build --specpath launcher\build `
     --paths launcher launcher\run_launcher.py
 Write-Host "Built launcher\dist\AgrocastLauncher.exe"
-Write-Host "Give the client: AgrocastLauncher.exe + their agrocast-launcher.json (from the admin room), same folder."
+Write-Host "Upload it to central (see docs/SETUP.md): clients then download it from their portal with their drone's settings built in."

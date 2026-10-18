@@ -253,7 +253,10 @@ function renderClientBlocks() {
       <td>${esc((c.servers.find(s => s.id === k.server_id) || {}).instance_id || '')}</td></tr>`).join('');
   const devs = c.devices.map(d => `<tr><td>${d.kind === 'remote' ? 'MK15 remote' : 'OBS laptop'}</td><td>${esc(d.label)}</td>
       <td>${esc(d.camera_id)}</td><td>${d.revoked_at ? '<span class="dim">revoked</span>' : esc(ago(d.last_seen))}</td>
-      <td>${d.revoked_at ? '' : `<button class="btn small danger" onclick="revokeDevice(${d.id})">Revoke</button>`}</td></tr>`).join('');
+      <td>${d.revoked_at ? '' : (d.kind === 'launcher'
+            ? `<a class="btn small" href="${API}/devices/${d.id}/setup.exe">Setup file</a> `
+            : `<button class="btn small" onclick="adminPairingCode(${d.id})">Pairing code</button> `) +
+          `<button class="btn small danger" onclick="revokeDevice(${d.id})">Revoke</button>`}</td></tr>`).join('');
   setHtml('client-top', `
     <div class="client-head">
       <span class="name">${esc(c.name)}</span><span class="dim">${cid}</span>
@@ -608,19 +611,26 @@ async function addDevice(cid) {
   try {
     const d = await api(`/clients/${enc(cid)}/devices`, 'POST',
       {kind: $('dv-kind').value, camera_id: $('dv-cam').value, label: $('dv-label').value.trim()});
-    let html = `<p><b>Shown once.</b> Copy it now; it can't be shown again (make a new one if lost).</p>`;
+    let html = `<p>Done. It now also appears in the client's portal under <b>Set up your drones</b>, where they
+      can download the drone PC file or get an MK15 pairing code themselves.</p>`;
     if (d.kind === 'remote') {
-      html += `<p>On the MK15, open Termux and paste:</p><div class="secret" id="dv-cmd">${esc(d.install_command)}</div>
-        <div class="actions"><button class="btn" onclick="copy($('dv-cmd').textContent)">Copy command</button></div>`;
+      html += `<div class="actions"><button class="btn primary" onclick="adminPairingCode(${d.id})">Get a pairing code now</button></div>`;
     } else {
-      window._launcherCfg = d.launcher_config;
-      html += `<p>Save this file next to <b>AgrocastLauncher.exe</b> on the laptop:</p>
-        <div class="actions"><button class="btn primary" onclick="download('agrocast-launcher.json', window._launcherCfg)">Download agrocast-launcher.json</button></div>`;
+      html += `<div class="actions"><a class="btn primary" href="${API}/devices/${d.id}/setup.exe">Download the drone PC setup file</a></div>`;
     }
     $('dv-out').innerHTML = html;
     refresh();
   } catch (e) { $('dv-err').textContent = e.message; }
 }
+async function adminPairingCode(id) {
+  try {
+    const r = await api(`/devices/${id}/pairing-code`, 'POST');
+    openModal('MK15 pairing code', `<div style="font-size:30px;font-weight:700;letter-spacing:3px">${esc(r.code)}</div>
+      <p>On the MK15, open <b>${esc(location.host)}/rc</b>, follow the steps and type this code when asked.
+      It works once, for ${r.valid_minutes} minutes. The client can also get codes in their portal (Setup).</p>`);
+  } catch (e) { toast(e.message, true); }
+}
+
 function revokeDevice(id) {
   if (confirm('Revoke this device? It stops working immediately.'))
     act(() => api(`/devices/${id}/revoke`, 'POST'), 'Revoked');

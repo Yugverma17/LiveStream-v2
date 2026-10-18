@@ -66,7 +66,7 @@ def _write_json(path, data):
     os.replace(tmp, path)
 
 
-def write_profile(cfg_dir, server, stream_key):
+def write_profile(cfg_dir, server, stream_key, capture_name=None):
     """Returns True on the very first setup (so the launcher can show the one-time tip)."""
     prof = os.path.join(cfg_dir, "basic", "profiles", PROFILE)
     os.makedirs(prof, exist_ok=True)
@@ -78,7 +78,7 @@ def write_profile(cfg_dir, server, stream_key):
     _write_json(os.path.join(prof, "service.json"),
                 {"type": "rtmp_custom", "settings": {"server": server, "key": stream_key,
                                                      "use_auth": False, "bwtest": False}})
-    _ensure_scene(cfg_dir)
+    _ensure_scene(cfg_dir, capture_name)
     _skip_first_run_wizard(cfg_dir)
     return first
 
@@ -94,7 +94,7 @@ def _skip_first_run_wizard(cfg_dir):
                 f"SceneCollection={COLLECTION}\nSceneCollectionFile={COLLECTION}\n")
 
 
-def _ensure_scene(cfg_dir):
+def _ensure_scene(cfg_dir, capture_name=None):
     scenes = os.path.join(cfg_dir, "basic", "scenes")
     path = os.path.join(scenes, f"{COLLECTION}.json")
     if os.path.exists(path):
@@ -106,7 +106,9 @@ def _ensure_scene(cfg_dir):
         "scene_order": [{"name": "Drone"}],
         "sources": [
             {"id": "dshow_input", "versioned_id": "dshow_input", "name": "Capture card", "uuid": cam,
-             "settings": {}, "enabled": True, "flags": 0, "volume": 1.0, "mixers": 255, "muted": False},
+             # OBS stores a device as "name:path"; with the name alone it finds the device by name
+             "settings": {"video_device_id": f"{capture_name}:"} if capture_name else {},
+             "enabled": True, "flags": 0, "volume": 1.0, "mixers": 255, "muted": False},
             {"id": "scene", "versioned_id": "scene", "name": "Drone", "uuid": scene, "enabled": True,
              "flags": 0, "volume": 1.0, "mixers": 0, "muted": False,
              "settings": {"id_counter": 1, "items": [
