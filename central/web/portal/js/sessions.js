@@ -33,8 +33,9 @@ function renderCountsForCamera(){
     const label=Object.values(filteredData)[0]?.[cid]?.label||`class ${cid}`;
     const color=colors[cid]||'#74c69d';
     let inFrame=0,total=0,unique=0;
-    Object.values(filteredData).forEach(d=>{if(d[cid]){inFrame+=d[cid].in_frame||0;total+=d[cid].total||0;unique+=d[cid].unique||0;}});
-    html+=`<div class="count-card"><div class="count-card-hd"><div class="count-dot" style="background:${color}"></div><span class="count-label" style="color:${color}">${label}</span></div><div class="count-rows"><div class="count-row"><span class="count-key">In frame</span><span class="count-num">${inFrame}</span></div><div class="count-row"><span class="count-key">Total</span><span class="count-num">${total}</span></div><div class="count-row"><span class="count-key">Unique</span><span class="count-num" style="color:var(--cy);text-shadow:0 0 12px rgba(34,211,238,.4);">${unique}</span></div></div></div>`;
+    // Number(): counts come from the server; a string here would otherwise be pasted into the HTML
+    Object.values(filteredData).forEach(d=>{if(d[cid]){inFrame+=Number(d[cid].in_frame)||0;total+=Number(d[cid].total)||0;unique+=Number(d[cid].unique)||0;}});
+    html+=`<div class="count-card"><div class="count-card-hd"><div class="count-dot" style="background:${color}"></div><span class="count-label" style="color:${color}">${esc(label)}</span></div><div class="count-rows"><div class="count-row"><span class="count-key">In frame</span><span class="count-num">${inFrame}</span></div><div class="count-row"><span class="count-key">Total</span><span class="count-num">${total}</span></div><div class="count-row"><span class="count-key">Unique</span><span class="count-num" style="color:var(--cy);text-shadow:0 0 12px rgba(34,211,238,.4);">${unique}</span></div></div></div>`;
   });
   grid.innerHTML=html;
 }
@@ -51,7 +52,7 @@ function renderSessions(){
   if(!filtered.length){tbody.innerHTML='<tr><td colspan="3" style="color:var(--dim);text-align:center;padding:10px;">No sessions yet</td></tr>';return;}
   tbody.innerHTML=filtered.slice(0,20).map(s=>{
     const t=new Date(s.start*1000).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});
-    return`<tr><td>${s.camera||'—'}</td><td>${t}</td><td style="font-family:'JetBrains Mono',monospace">${(s.model||'').replace('yolov8','v8').replace('.pt','')}</td></tr>`;
+    return`<tr><td>${esc(s.camera||'—')}</td><td>${t}</td><td style="font-family:'JetBrains Mono',monospace">${esc(String(s.model||'').replace('yolov8','v8').replace('.pt',''))}</td></tr>`;
   }).join('');
 }
 // ── SESSION CONTROL ──

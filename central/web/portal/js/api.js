@@ -72,7 +72,6 @@ async function renderSetup() {
   if (!box) return;
   let list = [];
   try { const r = await fetch('/api/portal/devices'); if (r.ok) list = (await r.json()).devices; } catch (e) {}
-  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
   const cams = [], byCam = {};
   list.forEach(d => {
     if (!byCam[d.camera_id]) { byCam[d.camera_id] = {name: d.camera_name, pc: null, rc: null}; cams.push(d.camera_id); }

@@ -36,13 +36,16 @@ function renderDetectionOverlay(){
   const scale=Math.min(dispW/vw,dispH/vh);
   const offX=(dispW-vw*scale)/2, offY=(dispH-vh*scale)/2;
   overlay.innerHTML=boxes.map(b=>{
-    const left=offX+b.x*vw*scale;
-    const top=offY+b.y*vh*scale;
-    const w=b.w*vw*scale;
-    const h=b.h*vh*scale;
-    const isFollowed=followState.following&&followState.targetId===b.id;
-    return `<div class="detect-box ${isFollowed?'followed':''}" style="left:${left}px;top:${top}px;width:${w}px;height:${h}px;" onclick="onDetectBoxClick(${b.id},${b.cls})">
-      <span class="detect-label">${b.label}${isFollowed?' • following':''}</span></div>`;
+    // boxes come from the server: only numbers go into style/onclick, the label is escaped
+    const id=Number(b.id), cls=Number(b.cls);
+    const left=offX+Number(b.x)*vw*scale;
+    const top=offY+Number(b.y)*vh*scale;
+    const w=Number(b.w)*vw*scale;
+    const h=Number(b.h)*vh*scale;
+    if(![id,cls,left,top,w,h].every(Number.isFinite))return '';
+    const isFollowed=followState.following&&followState.targetId===id;
+    return `<div class="detect-box ${isFollowed?'followed':''}" style="left:${left}px;top:${top}px;width:${w}px;height:${h}px;" onclick="onDetectBoxClick(${id},${cls})">
+      <span class="detect-label">${esc(b.label)}${isFollowed?' • following':''}</span></div>`;
   }).join('');
 }
 async function onDetectBoxClick(trackId,classId){

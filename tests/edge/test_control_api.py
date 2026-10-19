@@ -251,3 +251,29 @@ def test_an_internal_error_fails_one_request_not_the_server(tmp_path):
     store.cameras = original
     assert get(client, "get_gimbal_cmd").status_code == 200        # still serving
     assert get(client, "get_cameras").status_code == 200
+
+
+# ---------------------------------------------------------------- input checks (security)
+def test_set_config_accepts_only_the_four_models(client):
+    post(client, "add_camera", {"name": "D", "stream": "drone"})
+    for model in ("yolov8n.pt", "yolov8s.pt", "yolov8m.pt", "yolov8x.pt"):
+        assert post(client, "set_config", {"camera_id": "cam_drone", "model": model}).status_code == 200
+    for bad in ("https://example.com/evil.pt", "../../tmp/evil.pt", "/tmp/evil.pt", "yolov8s", "", None, 5):
+        r = post(client, "set_config", {"camera_id": "cam_drone", "model": bad, "conf": 0.9})
+        assert r.status_code == 400 and "model must be one of" in r.json()["error"], bad
+    cfg = get(client, "get_config", camera_id="cam_drone").json()
+    assert cfg["model"] == "yolov8x.pt" and cfg["conf"] == 0.25          # a refused request changes nothing
+
+
+def test_cameras_need_plain_stream_names_and_short_names(client):
+    for bad in ("a'b", "x<y", "a b", "a/b", "", "d" * 65):
+        assert post(client, "add_camera", {"name": "D", "stream": bad}).status_code == 400, bad
+    assert post(client, "add_camera", {"name": "D", "stream": "ok", "ai_stream": "x\"y"}).status_code == 400
+    assert post(client, "add_camera", {"name": "  ", "stream": "ok"}).status_code == 400
+    assert post(client, "add_camera", {"name": "n" * 81, "stream": "ok"}).status_code == 400
+    assert get(client, "get_cameras").json() == []                       # nothing half-added
+    cam = post(client, "add_camera", {"name": "  Ravi's <drone>  ", "stream": "drone-2_b"}).json()["camera"]
+    assert cam["id"] == "cam_drone-2_b" and cam["ai_stream"] == "drone-2_b_ai"
+    assert cam["name"] == "Ravi's <drone>"                              # free text: the website escapes it
+    assert post(client, "rename_camera", {"id": "cam_drone-2_b", "name": "n" * 81}).status_code == 400
+    assert post(client, "rename_camera", {"id": "cam_drone-2_b", "name": "North"}).json()["camera"]["name"] == "North"

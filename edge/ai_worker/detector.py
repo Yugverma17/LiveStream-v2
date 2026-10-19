@@ -8,6 +8,8 @@ overlapping duplicates are removed more aggressively for clean counts and clicks
 import logging
 import threading
 
+from ..yolo_models import is_allowed
+
 log = logging.getLogger("detector")
 
 NMS_IOU = 0.35
@@ -38,6 +40,11 @@ class Detector:
     def switch(self, model_name):
         """Load another model in the background; `loading` is True meanwhile."""
         if model_name == self.requested or model_name in self._failed:
+            return
+        if not is_allowed(model_name):
+            # e.g. a value saved before the control API checked it: never handed to YOLO()
+            log.error("Refusing model %r (not one of the allowed models) - keeping %s", model_name, self.current)
+            self._failed.add(model_name)
             return
         self.requested = model_name
 

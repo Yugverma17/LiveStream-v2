@@ -3,7 +3,7 @@ import pytest
 from central.edge_client import EdgeHttp
 from edge.control_api.app import create_app as create_edge_app
 
-from .conftest import H, Central, serve
+from .conftest import H, Central, FakeEdge, serve
 
 
 def portal_login(central, client="acme", password=None):
@@ -194,3 +194,66 @@ def test_web_pages_are_rechecked_so_updates_show_at_once(central):
     for path in ("/", "/js/api.js", "/admin/"):
         r = central.http.get(path)
         assert r.status_code == 200 and r.headers["cache-control"] == "no-cache", path
+
+
+# ---------------------------------------------------------------- page hardening
+def test_security_headers_on_pages_and_apis(central):
+    for path in ("/", "/js/api.js", "/admin/", "/api/health", "/api/portal/session"):
+        r = central.http.get(path)
+        csp = r.headers.get("content-security-policy", "")
+        assert "frame-ancestors 'none'" in csp and "object-src 'none'" in csp, path
+        assert r.headers["x-frame-options"] == "DENY" and r.headers["x-content-type-options"] == "nosniff", path
+        assert "strict-transport-security" not in r.headers, path        # plain-http test settings: no HSTS
+
+
+def test_hsts_only_when_cookies_are_secure(central):
+    import dataclasses
+
+    from fastapi.testclient import TestClient
+
+    from central.app import create_app
+    from central.jobs import Jobs
+    app = create_app(dataclasses.replace(central.settings, cookie_secure=True), registry=central.registry,
+                     fleet=central.fleet, secrets=central.secrets, commands=central.commands, edge=central.edge,
+                     jobs=Jobs(central.registry, run_inline=True), sleep=lambda s: None)
+    assert TestClient(app).get("/api/health").headers["strict-transport-security"].startswith("max-age=")
+
+
+class TypedEdge(FakeEdge):
+    """An edge that answers with whatever content type the test sets."""
+    content_type = "text/html"
+
+    def forward(self, *args, **kwargs):
+        code, _, _ = super().forward(*args, **kwargs)
+        return code, self.content_type, b"<script>alert(1)</script>"
+
+
+def test_relay_passes_on_only_json_or_sdp(tmp_path, aws):
+    edge = TypedEdge()
+    c = Central(tmp_path, *aws, edge=edge)
+    ids = c.setup_client()
+    portal_login(c)
+    url = f"/api/portal/edge/{ids['server_id']}/get_cameras"
+    for upstream, expected in (("text/html", "application/octet-stream"),
+                               ("text/html; charset=utf-8", "application/octet-stream"),
+                               ("image/svg+xml", "application/octet-stream"),
+                               ("application/json", "application/json"),
+                               ("application/json; charset=utf-8", "application/json; charset=utf-8")):
+        edge.content_type = upstream
+        assert c.http.get(url).headers["content-type"] == expected, upstream
+    edge.content_type = "application/sdp"
+    r = c.http.post(f"/api/portal/video/{ids['server_id']}/drone/whep", content=b"o",
+                    headers={**H, "Content-Type": "application/sdp"})
+    assert r.headers["content-type"] == "application/sdp"
+
+
+def test_portal_never_pastes_server_values_into_html_unescaped(central):
+    import re
+    page = central.http.get("/portal/").text
+    js = "".join(central.http.get(f"/portal/{s}").text for s in re.findall(r'src="(js/[a-z]+\.js)"', page))
+    assert "const esc=" in js and "const camOf=" in js
+    for raw in ("${c.name}", "${c.id}", "${c.stream}", "${c.ai_stream}", "${p.name}", "${b.label}", "${s.camera",
+                "${label}", "${id}')"):
+        assert raw not in js, raw
+    # no server value inside an onclick string: buttons read their id from data-* attributes
+    assert not re.search(r"""onclick="[^"]*\('\$\{""", js)

@@ -3,6 +3,7 @@ Written by the website, read by the AI worker every 2 s."""
 
 from fastapi import APIRouter, Depends
 
+from ...yolo_models import ALLOWED_MODELS, is_allowed
 from ..deps import DEFAULT_CAM, cam_of, error, json_body
 from ..store import DEFAULT_CLASSES
 
@@ -38,6 +39,8 @@ def build(store):
         if "conf" in data:
             changes["conf"] = float(data["conf"])
         if "model" in data:
+            if not is_allowed(data["model"]):
+                error(400, f"model must be one of {', '.join(ALLOWED_MODELS)}")
             changes["model"] = data["model"]
         if "classes" in data:
             changes["classes"] = data["classes"]

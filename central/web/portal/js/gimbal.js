@@ -219,11 +219,11 @@ async function fetchGimbalPresets(){
     }
     list.innerHTML=ids.map(id=>{
       const p=presets[id];
-      return `<div class="camera-item">
-        <div class="cam-info"><div class="cam-name">${p.name}</div></div>
+      return `<div class="camera-item" data-preset="${esc(id)}">
+        <div class="cam-info"><div class="cam-name">${esc(p.name)}</div></div>
         <div class="cam-actions">
-          <button class="cam-btn" title="Go to preset" onclick="gimbalRecallPreset('${id}')"><svg viewBox="0 0 24 24"><polygon points="5 3 19 12 5 21 5 3"/></svg></button>
-          <button class="cam-btn" title="Delete preset" onclick="gimbalRemovePreset('${id}')"><svg viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/></svg></button>
+          <button class="cam-btn" title="Go to preset" onclick="gimbalRecallPreset(this.closest('[data-preset]').dataset.preset)"><svg viewBox="0 0 24 24"><polygon points="5 3 19 12 5 21 5 3"/></svg></button>
+          <button class="cam-btn" title="Delete preset" onclick="gimbalRemovePreset(this.closest('[data-preset]').dataset.preset)"><svg viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/></svg></button>
         </div>
       </div>`;
     }).join('');

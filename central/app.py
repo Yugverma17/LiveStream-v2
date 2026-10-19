@@ -37,6 +37,17 @@ from .status import StatusService
 
 log = logging.getLogger("central")
 
+# On every response. They limit the damage if something ever gets into a page: no framing
+# (clickjacking), no plugins, no <base>/form redirects, no guessing of content types.
+# Not a strict script policy yet: the portal still uses inline onclick handlers.
+SECURITY_HEADERS = {
+    "Content-Security-Policy": "frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'",
+    "X-Frame-Options": "DENY",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "same-origin",
+}
+HSTS = "max-age=15552000"          # HTTPS only from now on (180 days); sent only when cookies are Secure
+
 
 class FreshStaticFiles(StaticFiles):
     """The web pages, with "check for a newer copy every time" (cheap: the ETag answers 304
@@ -83,6 +94,15 @@ def create_app(settings, registry=None, fleet=None, secrets=None, commands=None,
         ticker.stop()
 
     app = FastAPI(title="Agrocast central", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+
+    headers = {**SECURITY_HEADERS, **({"Strict-Transport-Security": HSTS} if settings.cookie_secure else {})}
+
+    @app.middleware("http")
+    async def _security_headers(request: Request, call_next):
+        resp = await call_next(request)
+        for name, value in headers.items():
+            resp.headers.setdefault(name, value)
+        return resp
 
     @app.exception_handler(HTTPException)
     async def _http_error(_: Request, exc: HTTPException):

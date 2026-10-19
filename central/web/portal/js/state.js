@@ -13,6 +13,12 @@ let selectedCamId=''; // set after cameras load
 // Per-camera config state
 let camConfigs={};  // {cam_id: {conf, model, classes}}
 
+// Anything that came from the server (camera and preset names, ids, labels) goes into HTML
+// only through esc(): those values can be set by anyone with this server's API key.
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+// Buttons carry their camera id in data-cam (escaped) instead of inside onclick="...('id')"
+const camOf=el=>el.closest('[data-cam]').dataset.cam;
+
 const COCO_GROUPS={
   "People & Vehicles":[{id:0,name:"person"},{id:1,name:"bicycle"},{id:2,name:"car"},{id:3,name:"motorcycle"},{id:4,name:"airplane"},{id:5,name:"bus"},{id:6,name:"train"},{id:7,name:"truck"},{id:8,name:"boat"}],
   "Animals":[{id:14,name:"bird"},{id:15,name:"cat"},{id:16,name:"dog"},{id:17,name:"horse"},{id:18,name:"sheep"},{id:19,name:"cow"},{id:20,name:"elephant"},{id:21,name:"bear"},{id:22,name:"zebra"},{id:23,name:"giraffe"}],

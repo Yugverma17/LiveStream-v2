@@ -2,7 +2,7 @@
 function updateConfigCamSelector(){
   // Update config camera selector
   const sel=document.getElementById('config-cam-selector');
-  sel.innerHTML=cameras.map(c=>`<option value="${c.id}">${c.name}</option>`).join('');
+  sel.innerHTML=cameras.map(c=>`<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('');
   // Auto select first camera if none selected
   if(!selectedCamId || !cameras.find(c=>c.id===selectedCamId)){
     selectedCamId=cameras.length?cameras[0].id:'';
@@ -15,7 +15,7 @@ function updateConfigCamSelector(){
   const countsSel=document.getElementById('counts-cam-selector');
   if(countsSel){
     const cur=countsSel.value;
-    countsSel.innerHTML=`<option value="all">All Cameras (combined)</option>`+cameras.map(c=>`<option value="${c.id}">${c.name}</option>`).join('');
+    countsSel.innerHTML=`<option value="all">All Cameras (combined)</option>`+cameras.map(c=>`<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('');
     countsSel.value=cameras.find(c=>c.id===cur)?cur:'all';
   }
 
@@ -23,7 +23,7 @@ function updateConfigCamSelector(){
   const sessSel=document.getElementById('sessions-cam-selector');
   if(sessSel){
     const cur2=sessSel.value;
-    sessSel.innerHTML=`<option value="all">All Cameras</option>`+cameras.map(c=>`<option value="${c.id}">${c.name}</option>`).join('');
+    sessSel.innerHTML=`<option value="all">All Cameras</option>`+cameras.map(c=>`<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('');
     sessSel.value=cameras.find(c=>c.id===cur2)?cur2:'all';
   }
 }

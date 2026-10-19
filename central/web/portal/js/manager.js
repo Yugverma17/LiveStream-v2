@@ -36,7 +36,7 @@ async function removeCamera(id){
   if(streamPCs[id]){try{streamPCs[id].close();}catch(e){}delete streamPCs[id];}
   renderCameraList();renderStreamGrid();updateConfigCamSelector();
 }
-function openRename(id,name){renameCamId=id;document.getElementById('rename-input').value=name;document.getElementById('rename-modal').classList.add('open');}
+function openRename(id){const cam=cameras.find(c=>c.id===id);renameCamId=id;document.getElementById('rename-input').value=cam?cam.name:'';document.getElementById('rename-modal').classList.add('open');}
 function closeRename(){renameCamId=null;document.getElementById('rename-modal').classList.remove('open');}
 async function saveRename(){
   const name=document.getElementById('rename-input').value.trim();

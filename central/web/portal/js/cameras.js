@@ -14,12 +14,12 @@ function useFallback(){cameras=[];}
 
 function renderCameraList(){
   document.getElementById('camera-list').innerHTML=cameras.map(c=>`
-    <div class="camera-item">
-      <div class="cam-health ${streamPCs[c.id]?'live':''}" id="health-${c.id}"></div>
-      <div class="cam-info"><div class="cam-name">${c.name}</div><div class="cam-path">${c.stream}/${c.ai_stream}</div></div>
+    <div class="camera-item" data-cam="${esc(c.id)}">
+      <div class="cam-health ${streamPCs[c.id]?'live':''}" id="health-${esc(c.id)}"></div>
+      <div class="cam-info"><div class="cam-name">${esc(c.name)}</div><div class="cam-path">${esc(c.stream)}/${esc(c.ai_stream)}</div></div>
       <div class="cam-actions">
-        <button class="cam-btn" onclick="openRename('${c.id}','${c.name}')"><svg viewBox="0 0 24 24"><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"/></svg></button>
-        <button class="cam-btn" onclick="removeCamera('${c.id}')"><svg viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/></svg></button>
+        <button class="cam-btn" onclick="openRename(camOf(this))"><svg viewBox="0 0 24 24"><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"/></svg></button>
+        <button class="cam-btn" onclick="removeCamera(camOf(this))"><svg viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/></svg></button>
       </div>
     </div>`).join('');
 }
@@ -47,29 +47,30 @@ function renderStreamGrid(){
   grid.className=`stream-grid ${getGridClass(n)}`;
   grid.innerHTML=cameras.map(c=>{
     const isAI=camStreamType[c.id]==='ai';
-    return`<div class="stream-card" id="card-${c.id}">
+    const id=esc(c.id);
+    return`<div class="stream-card" id="card-${id}" data-cam="${id}">
       <div class="stream-card-header">
-        <div class="stream-card-health" id="card-health-${c.id}"></div>
-        <span class="stream-card-name">${c.name}</span>
+        <div class="stream-card-health" id="card-health-${id}"></div>
+        <span class="stream-card-name">${esc(c.name)}</span>
         <div class="stream-type-sel">
-          <button class="stream-type-btn ${!isAI?'active':''}" onclick="switchStream('${c.id}','raw')">Live</button>
-          <button class="stream-type-btn ${isAI?'active':''}" onclick="switchStream('${c.id}','ai')">AI</button>
+          <button class="stream-type-btn ${!isAI?'active':''}" onclick="switchStream(camOf(this),'raw')">Live</button>
+          <button class="stream-type-btn ${isAI?'active':''}" onclick="switchStream(camOf(this),'ai')">AI</button>
         </div>
         <div class="stream-card-actions">
-          <button class="stream-action" onclick="toggleCamRecord('${c.id}')" id="rec-${c.id}" title="Record"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/></svg></button>
-          <button class="stream-action" onclick="snapshot('${c.id}')" title="Snapshot"><svg viewBox="0 0 24 24"><path d="M23 19a2 2 0 01-2 2H3a2 2 0 01-2-2V8a2 2 0 012-2h4l2-3h6l2 3h4a2 2 0 012 2z"/><circle cx="12" cy="13" r="4"/></svg></button>
-          <button class="stream-action" onclick="toggleOverlay('${c.id}')" id="overlay-${c.id}" title="Toggle Overlay" style="font-size:10px;font-weight:700;color:var(--g4);">OSD</button>
-          <button class="stream-action" onclick="fullscreen('${c.id}')" title="Fullscreen"><svg viewBox="0 0 24 24"><path d="M8 3H5a2 2 0 00-2 2v3m18 0V5a2 2 0 00-2-2h-3m0 18h3a2 2 0 002-2v-3M3 16v3a2 2 0 002 2h3"/></svg></button>
+          <button class="stream-action" onclick="toggleCamRecord(camOf(this))" id="rec-${id}" title="Record"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/></svg></button>
+          <button class="stream-action" onclick="snapshot(camOf(this))" title="Snapshot"><svg viewBox="0 0 24 24"><path d="M23 19a2 2 0 01-2 2H3a2 2 0 01-2-2V8a2 2 0 012-2h4l2-3h6l2 3h4a2 2 0 012 2z"/><circle cx="12" cy="13" r="4"/></svg></button>
+          <button class="stream-action" onclick="toggleOverlay(camOf(this))" id="overlay-${id}" title="Toggle Overlay" style="font-size:10px;font-weight:700;color:var(--g4);">OSD</button>
+          <button class="stream-action" onclick="fullscreen(camOf(this))" title="Fullscreen"><svg viewBox="0 0 24 24"><path d="M8 3H5a2 2 0 00-2 2v3m18 0V5a2 2 0 00-2-2h-3m0 18h3a2 2 0 002-2v-3M3 16v3a2 2 0 002 2h3"/></svg></button>
         </div>
       </div>
       <div class="video-wrap">
-        <video id="video-${c.id}" autoplay muted playsinline></video>
-        <div class="detect-overlay" id="detect-overlay-${c.id}"></div>
-        <div class="follow-banner" id="follow-banner-${c.id}"><div class="fb-dot"></div><span class="fb-label">Following</span><button class="fb-stop" onclick="stopFollow('${c.id}')">Stop</button></div>
-        <div class="gimbal-drag-indicator" id="gimbal-drag-${c.id}"><div class="gimbal-drag-thumb"></div></div>
-        <div class="video-offline" id="offline-${c.id}">
+        <video id="video-${id}" autoplay muted playsinline></video>
+        <div class="detect-overlay" id="detect-overlay-${id}"></div>
+        <div class="follow-banner" id="follow-banner-${id}"><div class="fb-dot"></div><span class="fb-label">Following</span><button class="fb-stop" onclick="stopFollow(camOf(this))">Stop</button></div>
+        <div class="gimbal-drag-indicator" id="gimbal-drag-${id}"><div class="gimbal-drag-thumb"></div></div>
+        <div class="video-offline" id="offline-${id}">
           <svg viewBox="0 0 24 24"><path d="M8.1 13.34l2.83-2.83L3.91 3.5 2.5 4.91l5.6 8.43zm9.07-4.21c1.09.73 1.97 1.7 2.57 2.84l-2 2c-.46-.82-1.07-1.53-1.8-2.09l1.23-2.75z"/></svg>
-          <p id="offline-text-${c.id}">Stream offline</p>
+          <p id="offline-text-${id}">Stream offline</p>
         </div>
       </div>
     </div>`;

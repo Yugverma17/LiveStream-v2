@@ -27,6 +27,14 @@ STREAM = re.compile(r"[A-Za-z0-9_\-]{1,40}")
 SAFE_PATH = re.compile(r"^[A-Za-z0-9_\-]+(/[A-Za-z0-9_\-]+)*$")
 API_TIMEOUT_S = 8
 WHEP_TIMEOUT_S = 12            # WHEP handshakes can take ~10 s (same as proxy.php)
+# What an edge reply may be passed on as. Anything else (text/html, ...) goes out as a plain
+# download, so an edge reply can never become a page running on livestreamxk.com.
+RELAY_TYPES = ("application/json", "application/sdp")
+
+
+def relay_type(content_type):
+    base = (content_type or "").split(";")[0].strip().lower()
+    return content_type if base in RELAY_TYPES else "application/octet-stream"
 
 
 def build(registry, status, secrets, edge, signer, throttle, cookie_secure, setup=None, remote_apk=None):
@@ -148,7 +156,7 @@ def build(registry, status, secrets, edge, signer, throttle, cookie_secure, setu
             code, ctype, content = edge.forward(method, ip, port, path, query, body, content_type, key, timeout)
         except EdgeUnreachable:
             error(502, "cannot reach the server")
-        return Response(content=content, status_code=code, media_type=ctype)
+        return Response(content=content, status_code=code, media_type=relay_type(ctype))
 
     @r.api_route("/edge/{server_id}/{path:path}", methods=["GET", "POST"])
     async def edge_api(server_id: int, path: str, request: Request, client_id=Depends(current_client)):
