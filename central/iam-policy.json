@@ -4,29 +4,59 @@
     {
       "Sid": "SeeServers",
       "Effect": "Allow",
-      "Action": ["ec2:DescribeInstances", "ec2:DescribeTags"],
+      "Action": [
+        "ec2:DescribeInstances",
+        "ec2:DescribeTags",
+        "ec2:DescribeVolumes"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "ReadUsageForCosts",
+      "Effect": "Allow",
+      "Action": [
+        "cloudwatch:GetMetricData"
+      ],
       "Resource": "*"
     },
     {
       "Sid": "StartStopOnlyAgrocastServers",
       "Effect": "Allow",
-      "Action": ["ec2:StartInstances", "ec2:StopInstances"],
+      "Action": [
+        "ec2:StartInstances",
+        "ec2:StopInstances"
+      ],
       "Resource": "arn:aws:ec2:ap-south-1:*:instance/*",
-      "Condition": {"StringEquals": {"aws:ResourceTag/agrocast-managed": "true"}}
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/agrocast-managed": "true"
+        }
+      }
     },
     {
       "Sid": "DeleteOnlyAgrocastServers",
       "Effect": "Allow",
       "Action": "ec2:TerminateInstances",
       "Resource": "arn:aws:ec2:ap-south-1:*:instance/*",
-      "Condition": {"StringEquals": {"aws:ResourceTag/agrocast-managed": "true"}}
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/agrocast-managed": "true"
+        }
+      }
     },
     {
       "Sid": "LaunchOnlyTaggedServers",
       "Effect": "Allow",
       "Action": "ec2:RunInstances",
-      "Resource": ["arn:aws:ec2:ap-south-1:*:instance/*", "arn:aws:ec2:ap-south-1:*:volume/*"],
-      "Condition": {"StringEquals": {"aws:RequestTag/agrocast-managed": "true"}}
+      "Resource": [
+        "arn:aws:ec2:ap-south-1:*:instance/*",
+        "arn:aws:ec2:ap-south-1:*:volume/*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/agrocast-managed": "true"
+        }
+      }
     },
     {
       "Sid": "LaunchFromTheTemplates",
@@ -50,10 +80,22 @@
       "Sid": "TagServers",
       "Effect": "Allow",
       "Action": "ec2:CreateTags",
-      "Resource": ["arn:aws:ec2:ap-south-1:*:instance/*", "arn:aws:ec2:ap-south-1:*:volume/*"],
+      "Resource": [
+        "arn:aws:ec2:ap-south-1:*:instance/*",
+        "arn:aws:ec2:ap-south-1:*:volume/*"
+      ],
       "Condition": {
-        "StringEquals": {"aws:RequestTag/agrocast-managed": "true"},
-        "ForAllValues:StringEquals": {"aws:TagKeys": ["agrocast-managed", "agrocast-client", "agrocast-role", "Name"]}
+        "StringEquals": {
+          "aws:RequestTag/agrocast-managed": "true"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "agrocast-managed",
+            "agrocast-client",
+            "agrocast-role",
+            "Name"
+          ]
+        }
       }
     },
     {
@@ -61,7 +103,11 @@
       "Effect": "Allow",
       "Action": "ssm:SendCommand",
       "Resource": "arn:aws:ec2:ap-south-1:*:instance/*",
-      "Condition": {"StringEquals": {"ssm:resourceTag/agrocast-managed": "true"}}
+      "Condition": {
+        "StringEquals": {
+          "ssm:resourceTag/agrocast-managed": "true"
+        }
+      }
     },
     {
       "Sid": "RunCommandDocument",
@@ -72,13 +118,21 @@
     {
       "Sid": "CommandResults",
       "Effect": "Allow",
-      "Action": ["ssm:GetCommandInvocation", "ssm:DescribeInstanceInformation"],
+      "Action": [
+        "ssm:GetCommandInvocation",
+        "ssm:DescribeInstanceInformation"
+      ],
       "Resource": "*"
     },
     {
       "Sid": "ClientSecrets",
       "Effect": "Allow",
-      "Action": ["ssm:GetParameter", "ssm:PutParameter", "ssm:DeleteParameter", "ssm:DeleteParameters"],
+      "Action": [
+        "ssm:GetParameter",
+        "ssm:PutParameter",
+        "ssm:DeleteParameter",
+        "ssm:DeleteParameters"
+      ],
       "Resource": "arn:aws:ssm:ap-south-1:*:parameter/agrocast/clients/*"
     }
   ]

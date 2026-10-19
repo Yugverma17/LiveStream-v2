@@ -41,6 +41,11 @@ def make_clients(region):
             boto3.client("ssm", region_name=region, config=AWS_CONFIG))
 
 
+def make_cloudwatch(region):
+    """Read-only: each server's running time and data sent (for the cost figures)."""
+    return boto3.client("cloudwatch", region_name=region, config=AWS_CONFIG)
+
+
 def _wrap(fn, what):
     try:
         return fn()

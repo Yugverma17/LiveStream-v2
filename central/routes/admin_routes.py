@@ -14,6 +14,8 @@ the audit log (who, what, when).
   POST /admin/api/servers/{id}/start | /stop
   GET  /admin/api/agent/releases     POST /admin/api/agent/publish     POST /admin/api/agent/current {version}
   GET  /admin/api/audit
+  GET  /admin/api/costs                    every client's AWS cost, this month and last (estimate)
+  GET  /admin/api/clients/{id}/costs?fresh=1
   GET  /admin/api/clients/{id}                          one client's page
   POST /admin/api/clients/{id}/deploy                   deploy this client's version to its servers
   GET  /admin/api/clients/{id}/code/{edge|agent}/versions
@@ -26,6 +28,7 @@ from fastapi import APIRouter, Depends, Request, Response
 
 from .. import security, sizing
 from ..deps import apk_response, client_ip, error, exe_response, json_object, same_site_only, user_errors
+from ..cloud import CloudError
 from ..registry import INSTANCE_ID
 
 COOKIE = "agro_admin"
@@ -33,7 +36,8 @@ SESSION_S = 8 * 3600
 MIN_PASSWORD = 10
 
 
-def build(registry, fleet, secrets, status, releases, edge_releases, ops, signer, throttle, settings, setup):
+def build(registry, fleet, secrets, status, releases, edge_releases, ops, signer, throttle, settings, setup,
+          costs=None):
     r = APIRouter(prefix="/admin/api", dependencies=[Depends(same_site_only)])
 
     def admin(request: Request):
@@ -260,6 +264,19 @@ def build(registry, fleet, secrets, status, releases, edge_releases, ops, signer
             releases.set_current(version)
         registry.log(user, "set_agent_version", version)
         return {"current": version}
+
+    # ---------------------------------------------------------------- what each client costs
+    @r.get("/costs")
+    def all_costs(user=Depends(admin)):
+        return {"clients": costs.all_clients()}
+
+    @r.get("/clients/{client_id}/costs")
+    def client_costs(client_id: str, fresh: int = 0, user=Depends(admin)):
+        client_or_404(client_id)
+        try:
+            return costs.client(client_id, fresh=bool(fresh))
+        except CloudError as e:
+            error(503, f"AWS did not answer: {e}")
 
     @r.post("/clients/{client_id}/auto-stop")
     def auto_stop(client_id: str, data=Depends(json_object), user=Depends(admin)):

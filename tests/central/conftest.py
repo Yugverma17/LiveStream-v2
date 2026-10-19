@@ -22,6 +22,12 @@ ADMIN, ADMIN_PW = "yug", "correct horse battery"
 AMI = "ami-12c6146b"            # one of moto's built-in images (listing them all is slow)
 
 
+@pytest.fixture(autouse=True)
+def no_exchange_rate_site(monkeypatch):
+    """Tests never reach the exchange-rate site: a fixed rate stands in."""
+    monkeypatch.setattr("central.costs.fetch_usd_inr", lambda timeout=5: (90.0, "2026-10-16"))
+
+
 @pytest.fixture
 def aws(monkeypatch):
     for k, v in {"AWS_ACCESS_KEY_ID": "testing", "AWS_SECRET_ACCESS_KEY": "testing",

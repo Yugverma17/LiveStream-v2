@@ -23,7 +23,8 @@ from fastapi.staticfiles import StaticFiles
 
 from . import security
 from .autostop import AutoStop, Ticker
-from .cloud import CloudError, Commands, Fleet, Secrets, make_clients
+from .cloud import CloudError, Commands, Fleet, Secrets, make_clients, make_cloudwatch
+from .costs import Costs
 from .edge_client import EdgeHttp
 from .jobs import Jobs
 from .operations import Operations
@@ -48,7 +49,7 @@ class FreshStaticFiles(StaticFiles):
 
 
 def create_app(settings, registry=None, fleet=None, secrets=None, commands=None, edge=None, jobs=None,
-               clock=time.time, sleep=time.sleep):
+               clock=time.time, sleep=time.sleep, costs=None):
     registry = registry or Registry(settings.db_path, clock=clock)
     if fleet is None or secrets is None or commands is None:
         ec2, ssm = make_clients(settings.region)
@@ -57,6 +58,8 @@ def create_app(settings, registry=None, fleet=None, secrets=None, commands=None,
         commands = commands or Commands(ssm)
     edge = edge or EdgeHttp()
     jobs = jobs or Jobs(registry)
+    costs = costs or Costs(registry, getattr(fleet, "ec2", None) or make_clients(settings.region)[0],
+                           make_cloudwatch(settings.region), clock=clock)
     status = StatusService(registry, fleet, secrets, edge, clock=clock)
     agent_releases = AgentReleases(registry, settings.releases_dir)
     edge_releases = EdgeReleases(registry, settings.releases_dir)
@@ -110,7 +113,7 @@ def create_app(settings, registry=None, fleet=None, secrets=None, commands=None,
     app.include_router(pair_routes.build(setup, security.LoginThrottle(max_failures=10, clock=clock),
                                          settings.termux_dir, settings.public_url))
     app.include_router(admin_routes.build(registry, fleet, secrets, status, agent_releases, edge_releases, ops,
-                                          signer, security.LoginThrottle(clock=clock), settings, setup))
+                                          signer, security.LoginThrottle(clock=clock), settings, setup, costs))
 
     # the web pages (plain files; their data comes from the APIs above). The sign-in page and
     # client panel are the website itself, at "/" (and still at /portal/ for old links);
