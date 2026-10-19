@@ -20,7 +20,14 @@ UNITS="$ROOT/etc/systemd/system"
 PY="${AG_PYTHON:-/opt/agrocast/python}"
 HEALTH="${AG_HEALTH_URL:-http://127.0.0.1:5000/health}"
 TRIES="${AG_HEALTH_TRIES:-30}"
-say() { echo "[deploy] $*"; }
+say() { echo "[deploy $(date +%H:%M:%S)] $*"; }
+# Everything also goes to a log on the server, so a deploy that is cut off (time limit)
+# can still be read afterwards: control room -> Logs -> deploy-log.
+DEPLOY_LOG="$ROOT/var/log/agrocast-deploy.log"
+mkdir -p "$(dirname "$DEPLOY_LOG")"
+exec > >(tee -a "$DEPLOY_LOG") 2>&1
+say "---- deploy of ${AG_VERSION:-?} started"
+
 
 case "${AG_VERSION:-}" in ""|*[!0-9a-f]*) say "bad version '${AG_VERSION:-}'"; exit 2;; esac
 REL="$OPT/releases/$AG_VERSION"
@@ -72,7 +79,11 @@ if [ -n "${AG_SKIP_PIP:-}" ] || [ -f "$mark" ]; then
   say "python packages up to date"
 else
   say "installing python packages"
-  for r in $reqs; do "$PY" -m pip install --quiet -r "$r"; done
+  for r in $reqs; do
+    say "pip install -r $(basename "$r") (the first time on an AI server this takes a while)"
+    "$PY" -m pip install --quiet --prefer-binary --no-input --progress-bar off --timeout 60 -r "$r"
+    say "done: $(basename "$r")"
+  done
   touch "$mark"
 fi
 

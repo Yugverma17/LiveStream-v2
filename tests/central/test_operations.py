@@ -141,7 +141,7 @@ def test_edge_publish_and_rollback(central):
 def test_logs_and_restart_only_for_known_services(central):
     ids = central.setup_client()
     sid = ids["server_id"]
-    assert central.http.get(f"/admin/api/servers/{sid}/units").json()["units"] == ["agrocast-api", "mediamtx", "agrocast-boot"]
+    assert central.http.get(f"/admin/api/servers/{sid}/units").json()["units"] == ["agrocast-api", "mediamtx", "agrocast-boot", "deploy-log"]
     central.commands.reply = {"status": "Success", "stdout": "line1\nline2", "stderr": ""}
     r = central.http.get(f"/admin/api/servers/{sid}/logs", params={"unit": "mediamtx", "lines": 50})
     assert r.json()["output"].startswith("line1")
@@ -252,3 +252,11 @@ def test_deploy_command_runs_under_plain_sh(central, tmp_path):
     probe = script.split("\n", 1)[0] + "\nexport AG_VERSION=abc\nset -o pipefail && echo \"bash-ok $AG_VERSION\"\nAGROCAST_DEPLOY_SCRIPT_END\n"
     out = subprocess.run([sh, "-c", probe], capture_output=True, text=True, timeout=30)
     assert out.stdout.strip() == "bash-ok abc", out.stderr
+
+
+def test_deploy_log_can_be_read_from_the_control_room(central):
+    ids = central.setup_client()
+    central.commands.reply = {"status": "Success", "stdout": "[deploy 10:00:00] pip install -r requirements-gpu.txt", "stderr": ""}
+    r = central.http.get(f"/admin/api/servers/{ids['server_id']}/logs", params={"unit": "deploy-log", "lines": 100})
+    assert r.status_code == 200 and "pip install" in r.json()["output"]
+    assert central.commands.sent[-1]["script"] == "tail -n 100 /var/log/agrocast-deploy.log 2>&1"

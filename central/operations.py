@@ -24,6 +24,7 @@ from .settings import REPO_ROOT
 DEPLOY_SCRIPT = os.path.join(REPO_ROOT, "edge", "boot", "deploy.sh")
 LINK_TTL_S = 15 * 60
 BASE_UNITS = ("agrocast-api", "mediamtx", "agrocast-boot")
+DEPLOY_LOG_UNIT = "deploy-log"
 ALLOWED_TYPES = {t for _, t in sizing.LIVE + sizing.AI} | {"t3.xlarge", "g4dn.4xlarge", "g5.xlarge", "g5.2xlarge"}
 
 
@@ -156,13 +157,16 @@ class Operations:
         own = " (this client's own version)" if rel["client_id"] else ""
         say(f"deploying edge {rel['version']}{own} to {server['instance_id']}")
         res = self.commands.run_and_wait(server["instance_id"], self.deploy_script(server, rel),
-                                         f"agrocast deploy {rel['version']}", timeout_s=1800,
+                                         f"agrocast deploy {rel['version']}",
+                                         # the first install on an AI server downloads the AI packages
+                                         timeout_s=3600 if server["role"] == "ai" else 1800,
                                          sleep=self.sleep, clock=self.clock)
         for line in res["stdout"].splitlines()[-80:]:
             say(line)
         if res["status"] != "Success":
             for line in res["stderr"].splitlines()[-30:]:
                 say(f"! {line}")
+            say("Where it stopped: control room -> this server's Logs -> deploy-log")
             raise RuntimeError(f"deploy {res['status']}")
         self.registry.record_deployed(server_id, rel["version"])
         say(f"server {server['instance_id']} now runs {rel['version']}")
@@ -248,7 +252,7 @@ class Operations:
         server = self._server(server_id)
         cams = [c for c in self.registry.cameras(server["client_id"]) if c["server_id"] == server["id"]]
         workers = [f"agrocast-worker@{c['stream']}" for c in cams] if server["role"] == "ai" else []
-        return list(BASE_UNITS) + workers
+        return list(BASE_UNITS) + workers + [DEPLOY_LOG_UNIT]
 
     def _check_unit(self, server_id, unit):
         if unit not in self.units(server_id) or not re.fullmatch(r"[a-z0-9@_\-]+", unit):
@@ -263,6 +267,9 @@ class Operations:
     def logs(self, server_id, unit, lines=200):
         self._check_unit(server_id, unit)
         lines = max(10, min(int(lines), 2000))
+        if unit == DEPLOY_LOG_UNIT:                     # the deploy script's own log (see deploy.sh)
+            return self._run_short(server_id, f"tail -n {lines} /var/log/agrocast-deploy.log 2>&1",
+                                   "agrocast deploy log")
         return self._run_short(server_id, f"journalctl -u {unit} -n {lines} --no-pager -o short-iso",
                                f"agrocast logs {unit}")
 
