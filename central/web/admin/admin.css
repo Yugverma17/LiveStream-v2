@@ -121,3 +121,5 @@ main > *, .code-wrap > * { min-width: 0; }
 .cost-table td, .cost-table th { padding-left: 14px; }
 .usd { font-size: 11px; margin-left: 3px; }
 .cost-table td + td { white-space: nowrap; }
+.cost-summary { margin: 4px 0 14px; line-height: 1.7; }
+.cost-table th.num { text-align: right; }

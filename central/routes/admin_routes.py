@@ -14,8 +14,8 @@ the audit log (who, what, when).
   POST /admin/api/servers/{id}/start | /stop
   GET  /admin/api/agent/releases     POST /admin/api/agent/publish     POST /admin/api/agent/current {version}
   GET  /admin/api/audit
-  GET  /admin/api/costs                    every client's AWS cost, this month and last (estimate)
-  GET  /admin/api/clients/{id}/costs?fresh=1
+  GET  /admin/api/costs?fresh=1            the AWS bill, this month and last: per client, shared, credits, tax
+  GET  /admin/api/clients/{id}/costs?fresh=1  one client's part of it
   GET  /admin/api/clients/{id}                          one client's page
   POST /admin/api/clients/{id}/deploy                   deploy this client's version to its servers
   GET  /admin/api/clients/{id}/code/{edge|agent}/versions
@@ -267,8 +267,11 @@ def build(registry, fleet, secrets, status, releases, edge_releases, ops, signer
 
     # ---------------------------------------------------------------- what each client costs
     @r.get("/costs")
-    def all_costs(user=Depends(admin)):
-        return {"clients": costs.all_clients()}
+    def all_costs(fresh: int = 0, user=Depends(admin)):
+        try:
+            return costs.bill(fresh=bool(fresh))
+        except CloudError as e:
+            error(503, f"AWS did not answer: {e}")
 
     @r.get("/clients/{client_id}/costs")
     def client_costs(client_id: str, fresh: int = 0, user=Depends(admin)):

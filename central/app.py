@@ -23,7 +23,7 @@ from fastapi.staticfiles import StaticFiles
 
 from . import security
 from .autostop import AutoStop, Ticker
-from .cloud import CloudError, Commands, Fleet, Secrets, make_clients, make_cloudwatch
+from .cloud import CloudError, Commands, Fleet, Secrets, make_clients, make_cost_explorer
 from .costs import Costs
 from .edge_client import EdgeHttp
 from .jobs import Jobs
@@ -58,8 +58,7 @@ def create_app(settings, registry=None, fleet=None, secrets=None, commands=None,
         commands = commands or Commands(ssm)
     edge = edge or EdgeHttp()
     jobs = jobs or Jobs(registry)
-    costs = costs or Costs(registry, getattr(fleet, "ec2", None) or make_clients(settings.region)[0],
-                           make_cloudwatch(settings.region), clock=clock)
+    costs = costs or Costs(registry, make_cost_explorer(), clock=clock)
     status = StatusService(registry, fleet, secrets, edge, clock=clock)
     agent_releases = AgentReleases(registry, settings.releases_dir)
     edge_releases = EdgeReleases(registry, settings.releases_dir)
@@ -131,4 +130,5 @@ def create_app(settings, registry=None, fleet=None, secrets=None, commands=None,
 
     app.state.registry, app.state.status, app.state.releases = registry, status, agent_releases
     app.state.edge_releases, app.state.ops, app.state.autostop = edge_releases, ops, autostop
+    app.state.costs = costs
     return app

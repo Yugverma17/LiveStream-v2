@@ -6,16 +6,15 @@
       "Effect": "Allow",
       "Action": [
         "ec2:DescribeInstances",
-        "ec2:DescribeTags",
-        "ec2:DescribeVolumes"
+        "ec2:DescribeTags"
       ],
       "Resource": "*"
     },
     {
-      "Sid": "ReadUsageForCosts",
+      "Sid": "ReadTheBill",
       "Effect": "Allow",
       "Action": [
-        "cloudwatch:GetMetricData"
+        "ce:GetCostAndUsage"
       ],
       "Resource": "*"
     },

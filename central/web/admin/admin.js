@@ -8,7 +8,7 @@ const API = '/admin/api';
 const SERVER_TYPES = ['t3.medium', 't3.large', 't3.xlarge', 'g4dn.xlarge', 'g4dn.2xlarge', 'g4dn.4xlarge'];
 let OVERVIEW = null;     // dashboard data
 let PAGE = null;         // the open client's data
-let COSTS = {clients: {}, at: 0};          // /costs: every client's AWS cost (central keeps it 10 min)
+let COSTS = {bill: null, at: 0, error: null};   // /costs: the AWS bill split by client (central keeps it 12 h)
 let CLIENT_COST = {id: null, data: null, at: 0, error: null};
 const COST_EVERY_MS = 5 * 60 * 1000;
 let refreshTimer = null;
@@ -116,9 +116,10 @@ function route() {
   if (currentClient()) {
     $('view').innerHTML = `<a href="#" class="back">← All clients</a><div id="client-page">Loading…</div>`;
   } else {
-    $('view').innerHTML = `<div class="row-between"><h2>Clients <span id="cost-total" class="cost-total"></span></h2>
+    $('view').innerHTML = `<div class="row-between"><h2>Clients</h2>
       <div><button class="btn" onclick="deployAll()">Deploy to all running servers</button>
       <button class="btn primary" onclick="openNewClient()">+ New client</button></div></div>
+      <div id="cost-total" class="small cost-summary"></div>
       <div id="clients"><div class="dim">Loading…</div></div>`;
   }
   refresh();
@@ -209,39 +210,49 @@ function renderDashboard() {
   }).join('')}</div>`);
 }
 
-// ------------------------------------------------------------------ AWS cost per client (estimate)
-const usd = n => '$' + (Number(n) || 0).toFixed(2);
-// rupees at the rate central sent with the figures (k.usd_inr); paise only for small amounts
+// ------------------------------------------------------------------ AWS bill per client (Cost Explorer)
+const usd = n => (n < 0 ? '−$' : '$') + Math.abs(Number(n) || 0).toFixed(2);
+// rupees at the rate central sent with the bill (k.usd_inr); paise only for small amounts
 const inr = (n, k) => {
   const r = (Number(n) || 0) * ((k && k.usd_inr) || 0);
-  return '₹' + r.toLocaleString('en-IN', {minimumFractionDigits: r < 1000 ? 2 : 0, maximumFractionDigits: r < 1000 ? 2 : 0});
+  const a = Math.abs(r);
+  return (r < 0 ? '−₹' : '₹') + a.toLocaleString('en-IN', {minimumFractionDigits: a < 1000 ? 2 : 0, maximumFractionDigits: a < 1000 ? 2 : 0});
 };
 const money = (n, k) => `${inr(n, k)} <span class="dim usd">${usd(n)}</span>`;
+const billAge = b => `AWS bill as of ${esc(ago(b.as_of))} · AWS adds each day's use about a day later` +
+  (b.months.this_month.final ? '' : ' · this month is not closed yet');
 
 function costLine(cid) {
-  const k = COSTS.clients[cid];
-  if (!k) return '<span class="dim">cost: loading…</span>';
-  if (k.error) return '<span class="dim">cost: AWS did not answer</span>';
-  return `This month <b>${inr(k.this_month.total, k)}</b> <span class="dim usd">${usd(k.this_month.total)}</span>
-    <span class="dim">· last month ${inr(k.last_month.total, k)}</span>`;
+  const b = COSTS.bill;
+  if (!b) return `<span class="dim">cost: ${COSTS.error ? 'AWS did not answer' : 'loading…'}</span>`;
+  if (!b.split_by_client) return '<span class="dim">cost: AWS has not split the bill by client yet (up to a day)</span>';
+  const k = b.clients[cid];
+  if (!k) return `<span class="dim">This month ${inr(0, b)} · nothing billed yet</span>`;
+  return `This month <b>${inr(k.this_month.total, b)}</b> <span class="dim usd">${usd(k.this_month.total)}</span>
+    <span class="dim">· last month ${inr(k.last_month.total, b)}</span>`;
 }
 
 async function loadCosts(force) {
   if (!force && Date.now() - COSTS.at < COST_EVERY_MS) { paintCosts(); return; }
   COSTS.at = Date.now();
-  try { COSTS.clients = (await api('/costs')).clients; } catch (e) { COSTS.at = 0; return; }
+  try { COSTS.bill = await api('/costs' + (force ? '?fresh=1' : '')); COSTS.error = null; }
+  catch (e) { COSTS.error = e.message; COSTS.at = 0; }
   paintCosts();
 }
 
 function paintCosts() {
   if (!OVERVIEW) return;
   OVERVIEW.clients.forEach(c => setHtml('cost-' + c.id, costLine(c.id)));
-  const ok = Object.values(COSTS.clients).filter(k => !k.error);
-  if (ok.length) {
-    const rs = ok.reduce((a, k) => a + k.this_month.total * k.usd_inr, 0);
-    const dollars = ok.reduce((a, k) => a + k.this_month.total, 0);
-    setHtml('cost-total', `· AWS this month ${inr(rs, {usd_inr: 1})} (${usd(dollars)})`);
-  }
+  const b = COSTS.bill;
+  if (!b) { setHtml('cost-total', COSTS.error ? `<span class="dim">AWS bill: ${esc(COSTS.error)}</span>` : ''); return; }
+  const a = b.account.this_month, clients = Object.values(b.clients).reduce((s, k) => s + k.this_month.total, 0);
+  setHtml('cost-total', `<b>AWS bill this month: ${money(a.usage, b)}</b>
+    <span class="dim">= clients ${inr(clients, b)} + shared ${inr(b.shared.this_month.total, b)}
+      <span title="Not made by the control room: old servers, server images, anything without a client tag">ⓘ</span></span>
+    · credits ${money(a.credit, b)} · tax ${money(a.tax, b)} · <b>to pay ${money(a.net, b)}</b>
+    <div class="dim">Last month: ${inr(b.account.last_month.usage, b)} used, credits ${inr(b.account.last_month.credit, b)},
+      tax ${inr(b.account.last_month.tax, b)}, paid ${inr(b.account.last_month.net, b)} · ${billAge(b)}
+      <button class="btn small ghost" onclick="loadCosts(true)">Refresh</button></div>`);
 }
 
 async function loadClientCost(cid, fresh) {
@@ -256,23 +267,26 @@ async function loadClientCost(cid, fresh) {
 function renderClientCost() {
   const k = CLIENT_COST.data;
   if (!k) { setHtml('client-cost', `<div class="${CLIENT_COST.error ? 'err' : 'dim'}">${esc(CLIENT_COST.error || 'Loading…')}</div>`); return; }
-  const row = (label, f, extra) => `<tr><td>${label}</td><td>${extra(k.this_month)}</td><td class="num">${money(k.this_month[f], k)}</td>
-      <td>${extra(k.last_month)}</td><td class="num">${money(k.last_month[f], k)}</td></tr>`;
-  const hrs = m => `<span class="dim">${m.hours.toFixed(1)} h</span>`;
+  const foot = `<p class="dim small">${billAge(k)}. In rupees at $1 = ₹${esc(k.usd_inr)}
+      (${k.rate_source === 'ECB' ? `reference rate of ${esc(k.rate_date)}` : 'fixed rate, the rate site was not reachable'}).
+      Credits and tax (GST) are on the whole account, shown on the Clients page.
+      <button class="btn small ghost" onclick="loadClientCost('${esc(PAGE.id)}', true)">Refresh</button></p>`;
+  if (!k.split_by_client) {
+    setHtml('client-cost', `<div class="dim">The client tag was just switched on in AWS Billing. AWS needs up to a day
+      to split the bill by client; then this client's actual cost shows here.</div>${foot}`);
+    return;
+  }
+  const row = (label, f) => `<tr><td>${label}</td><td class="num">${money(k.this_month[f], k)}</td>
+      <td class="num">${money(k.last_month[f], k)}</td></tr>`;
   setHtml('client-cost', `<div class="table-wrap"><table class="cost-table">
-      <tr><th></th><th colspan="2">This month so far</th><th colspan="2">Last month</th></tr>
-      ${row('Server time', 'compute', hrs)}
-      ${row('Public IP', 'public_ip', hrs)}
-      ${row('Disk <span class="dim small">(billed even when stopped)</span>', 'disk', m => `<span class="dim">${m.disk_gb} GB</span>`)}
-      ${row('Video sent out', 'data_out', m => `<span class="dim">${m.data_out_gb.toFixed(1)} GB</span>`)}
-      <tr class="total"><td>Total</td><td></td><td class="num">${money(k.this_month.total, k)}</td><td></td><td class="num">${money(k.last_month.total, k)}</td></tr>
-    </table></div>
-    <p class="small">While its server${PAGE && PAGE.servers.length > 1 ? 's run' : ' runs'}: <b>${inr(k.per_running_hour, k)}/hour</b> <span class="dim usd">${usd(k.per_running_hour)}</span> + video sent out ·
-      Stopped: <b>${inr(k.disk_per_month, k)}/month</b> <span class="dim usd">${usd(k.disk_per_month)}</span> for the disk${k.unpriced.length ? ` · <span class="warn">no price for ${esc(k.unpriced.join(', '))} (add it in central/costs.py)</span>` : ''}</p>
-    <p class="dim small">Estimate from what AWS recorded (running time, data sent, disks) × AWS Mumbai prices (in dollars),
-      shown in rupees at $1 = ₹${esc(k.usd_inr)} (${k.rate_source === 'ECB' ? `reference rate of ${esc(k.rate_date)}` : 'fixed rate, the rate site was not reachable'}).
-      The AWS bill can differ by a few percent; tax (GST) is not included. Worked out ${esc(ago(k.as_of))}.
-      <button class="btn small ghost" onclick="loadClientCost('${esc(PAGE.id)}', true)">Refresh</button></p>`);
+      <tr><th></th><th class="num">This month so far</th><th class="num">Last month</th></tr>
+      ${row('Server time', 'compute')}
+      ${row('Disk <span class="dim small">(billed even when stopped)</span>', 'disk')}
+      ${row('Public IP', 'public_ip')}
+      ${row('Video sent out', 'data_out')}
+      ${k.this_month.other || k.last_month.other ? row('Other', 'other') : ''}
+      <tr class="total"><td>Total</td><td class="num">${money(k.this_month.total, k)}</td><td class="num">${money(k.last_month.total, k)}</td></tr>
+    </table></div>${foot}`);
 }
 
 // ------------------------------------------------------------------ one client's page
