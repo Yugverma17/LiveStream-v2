@@ -37,6 +37,16 @@ from .status import StatusService
 log = logging.getLogger("central")
 
 
+class FreshStaticFiles(StaticFiles):
+    """The web pages, with "check for a newer copy every time" (cheap: the ETag answers 304
+    when nothing changed). Without it browsers keep showing an old page after an update."""
+
+    def file_response(self, *args, **kwargs):
+        resp = super().file_response(*args, **kwargs)
+        resp.headers["Cache-Control"] = "no-cache"
+        return resp
+
+
 def create_app(settings, registry=None, fleet=None, secrets=None, commands=None, edge=None, jobs=None,
                clock=time.time, sleep=time.sleep):
     registry = registry or Registry(settings.db_path, clock=clock)
@@ -111,10 +121,10 @@ def create_app(settings, registry=None, fleet=None, secrets=None, commands=None,
     for name in ("admin", "portal"):
         folder = os.path.join(settings.web_dir, name)
         if os.path.isdir(folder):
-            app.mount(f"/{name}", StaticFiles(directory=folder, html=True), name=name)
+            app.mount(f"/{name}", FreshStaticFiles(directory=folder, html=True), name=name)
     portal = os.path.join(settings.web_dir, "portal")
     if os.path.isdir(portal):
-        app.mount("/", StaticFiles(directory=portal, html=True), name="site")
+        app.mount("/", FreshStaticFiles(directory=portal, html=True), name="site")
 
     app.state.registry, app.state.status, app.state.releases = registry, status, agent_releases
     app.state.edge_releases, app.state.ops, app.state.autostop = edge_releases, ops, autostop

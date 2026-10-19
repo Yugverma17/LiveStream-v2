@@ -188,3 +188,9 @@ def test_password_change_on_the_sign_in_screen(central):
     r = central.http.post("/api/login", headers=H, json={"id": "yug", "password": "a-new-admin-password"})
     assert r.json()["go"] == "/admin/"
     assert central.http.post("/api/password", json={"id": "acme", "current": "x", "new": "y" * 12}).status_code == 403  # no header
+
+
+def test_web_pages_are_rechecked_so_updates_show_at_once(central):
+    for path in ("/", "/js/api.js", "/admin/"):
+        r = central.http.get(path)
+        assert r.status_code == 200 and r.headers["cache-control"] == "no-cache", path
