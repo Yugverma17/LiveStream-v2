@@ -66,28 +66,31 @@ async function portalSession() {
   } catch (e) { return null; }
 }
 
-// ── SETUP ── one file for each drone PC, a pairing code for each MK15
+// ── SETUP ── per drone, folded: its PC setup file, the MK15 app and the MK15 pairing code
 async function renderSetup() {
   const box = document.getElementById('setup-list');
   if (!box) return;
   let list = [];
   try { const r = await fetch('/api/portal/devices'); if (r.ok) list = (await r.json()).devices; } catch (e) {}
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
-  if (!list.length) { box.innerHTML = '<div style="opacity:.7">Agrocast has not prepared your drone PC and remote yet.</div>'; return; }
-  box.innerHTML = list.map(d => {
-    const what = d.kind === 'launcher' ? 'Drone PC (streaming)' : 'MK15 remote (camera control)';
-    let action;
-    if (!d.ready) action = '<div style="opacity:.7">Ask Agrocast to prepare this one again.</div>';
-    else if (d.kind === 'launcher') action = `<a class="connect-btn" style="display:block;text-align:center;text-decoration:none;margin-top:6px"
-        href="/api/portal/devices/${d.id}/setup.exe">Download setup file</a>
-        <div style="opacity:.7;margin-top:4px">Run it on this drone's PC: it installs OBS if needed, finds the capture card and starts streaming.</div>`;
-    else action = `<a class="connect-btn" style="display:block;text-align:center;text-decoration:none;margin-top:6px"
-        href="/api/portal/remote-app.apk">Download Agrocast Remote app</a>
-        <div style="opacity:.7;margin-top:4px">Open this page on the MK15, download and install the app, open it, then type the code:</div>
-        <button class="connect-btn" style="margin-top:6px" onclick="getPairingCode(${d.id})">Get pairing code</button>
-        <div id="pair-${d.id}" style="margin-top:6px"></div>`;
-    return `<div style="border-top:1px solid rgba(255,255,255,.08);padding:10px 0">
-      <div><b>${esc(d.camera_name)}</b> · ${what}</div>${action}</div>`;
+  const cams = [], byCam = {};
+  list.forEach(d => {
+    if (!byCam[d.camera_id]) { byCam[d.camera_id] = {name: d.camera_name, pc: null, rc: null}; cams.push(d.camera_id); }
+    const c = byCam[d.camera_id];
+    if (d.ready && d.kind === 'launcher' && !c.pc) c.pc = d;
+    if (d.ready && d.kind === 'remote' && !c.rc) c.rc = d;
+  });
+  if (!cams.length) { box.innerHTML = '<div class="setup-note">Nothing prepared yet. Ask Agrocast.</div>'; return; }
+  box.innerHTML = cams.map(id => {
+    const c = byCam[id];
+    const pc = c.pc ? `<a class="setup-btn" href="/api/portal/devices/${c.pc.id}/setup.exe" title="Run it on this drone's PC">PC file</a>` : '';
+    const rc = c.rc ? `<a class="setup-btn" href="/api/portal/remote-app.apk" title="Install it on this drone's MK15">MK15 app</a>
+        <button class="setup-btn" onclick="getPairingCode(${c.rc.id})" title="Type it in the MK15 app">Code</button>` : '';
+    return `<details class="setup-cam"><summary>${esc(c.name)}</summary>
+      <div class="setup-row">${pc}${rc}${!pc && !rc ? '<span class="setup-note">Ask Agrocast to prepare it again.</span>' : ''}</div>
+      ${c.rc ? `<div id="pair-${c.rc.id}" class="setup-note"></div>` : ''}
+      <div class="setup-note">PC file: run on the drone's PC. MK15: install the app, open it, type the code.</div>
+    </details>`;
   }).join('');
 }
 
@@ -98,25 +101,33 @@ async function getPairingCode(id) {
     const r = await fetch(`/api/portal/devices/${id}/pairing-code`, {method: 'POST'});
     const d = await r.json();
     if (!r.ok) { out.textContent = d.error || 'Could not get a code.'; return; }
-    out.innerHTML = `<div style="font-size:26px;font-weight:700;letter-spacing:2px;margin:4px 0">${d.code}</div>
-      Type this code in the Agrocast Remote app on the MK15 (works once, for ${d.valid_minutes} minutes).`;
+    out.innerHTML = `<span class="setup-code">${d.code}</span> type it in the MK15 app (once, ${d.valid_minutes} min)`;
   } catch (e) { out.textContent = 'Could not reach the server.'; }
 }
 
+function togglePwChange() {
+  const box = document.getElementById('pw-change');
+  box.style.display = box.style.display === 'none' ? 'block' : 'none';
+}
+
+// From the sign-in screen: the ID field above + current + new password. No need to sign in.
 async function changeMyPassword() {
   const msg = document.getElementById('pw-msg');
+  const id = document.getElementById('client-id').value.trim();
   const cur = document.getElementById('pw-current').value, n1 = document.getElementById('pw-new').value,
         n2 = document.getElementById('pw-new2').value;
   const say = (text, ok) => { msg.textContent = text; msg.style.color = ok ? 'var(--green, #3ddc84)' : 'var(--red, #ff5c5c)'; };
+  if (!id) return say('Type your client ID (or admin username) above first.');
   if (n1 !== n2) return say('The two new passwords are different.');
   if (n1.length < 10) return say('Use at least 10 characters.');
   try {
-    const r = await fetch('/api/portal/password', {method: 'POST', headers: {'Content-Type': 'application/json'},
-                                                   body: JSON.stringify({current: cur, new: n1})});
+    const r = await fetch('/api/password', {method: 'POST', credentials: 'same-origin',
+                                            headers: {'Content-Type': 'application/json', 'X-Requested-With': 'agrocast'},
+                                            body: JSON.stringify({id, current: cur, new: n1})});
     const d = await r.json().catch(() => ({}));
     if (!r.ok) return say(d.error || 'Could not change the password.');
     ['pw-current', 'pw-new', 'pw-new2'].forEach(id => { document.getElementById(id).value = ''; });
-    say('Password changed. Use the new one next time you sign in.', true);
+    say('Password changed. Sign in with the new one.', true);
   } catch (e) { say('Could not reach the server.'); }
 }
 

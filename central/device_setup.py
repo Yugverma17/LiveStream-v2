@@ -20,8 +20,34 @@ CONFIG_MARKER = b"AGROCAST-CONFIG:"
 
 
 class DeviceSetup:
-    def __init__(self, registry, key, settings):
+    def __init__(self, registry, key, settings, agent_releases=None):
         self.registry, self.key, self.settings = registry, key, settings
+        self.agent_releases = agent_releases
+
+    def ensure_for_camera(self, client_id, camera_id, actor="automatic"):
+        """Every camera has one drone PC and one MK15 ready in the client's portal. Makes
+        whichever is missing (old entries that can't be downloaded don't count)."""
+        cam = self.registry.camera(client_id, camera_id)
+        if not cam:
+            return []
+        active = [d for d in self.registry.devices(client_id)
+                  if d["camera_id"] == camera_id and not d["revoked_at"] and self.registry.device_nonce(d["id"])]
+        made = []
+        for kind, suffix in (("launcher", "PC"), ("remote", "MK15")):
+            if not any(d["kind"] == kind for d in active):
+                dev, _ = self.create_device(client_id, camera_id, kind, f"{cam['name']} {suffix}")
+                self.registry.log(actor, "add_device", client_id, f"{kind} #{dev['id']} {camera_id} (automatic)")
+                made.append(dev)
+        if any(d["kind"] == "remote" for d in made) and self.agent_releases and not self.agent_releases.current():
+            rel = self.agent_releases.publish(self.settings.agent_source, actor)   # the app needs something to run
+            self.registry.log(actor, "publish_agent", rel["version"], "automatic, first remote")
+        return made
+
+    def ensure_all(self):
+        """For every camera of every client (run at start-up; does nothing if all is set)."""
+        for c in self.registry.clients():
+            for cam in self.registry.cameras(c["id"]):
+                self.ensure_for_camera(c["id"], cam["camera_id"])
 
     def create_device(self, client_id, camera_id, kind, label):
         nonce = security.new_device_nonce()

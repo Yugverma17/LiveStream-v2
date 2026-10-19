@@ -169,3 +169,22 @@ def test_client_changes_own_password(central):
     assert any(e["action"] == "change_own_password" for e in central.registry.audit(50))
     central.http.cookies.clear()
     assert change("brand-new-pass-1", "another-pass-22").status_code == 401       # must be signed in
+
+
+def test_password_change_on_the_sign_in_screen(central):
+    central.setup_client()
+    central.http.cookies.clear()
+    change = lambda who, cur, new: central.http.post("/api/password", headers=H, json={"id": who, "current": cur, "new": new})
+    assert change("acme", "wrong", "brand-new-pass-1").status_code == 403
+    assert change("nobody", "x", "brand-new-pass-1").status_code == 403
+    assert change("acme", "acme-portal-pw", "short").status_code == 400
+    assert change("ACME", "acme-portal-pw", "brand-new-pass-1").json() == {"status": "ok"}   # ID case doesn't matter
+    assert portal_login(central).status_code == 401
+    assert portal_login(central, password="brand-new-pass-1").status_code == 200
+    # admins too (12+ characters)
+    central.http.cookies.clear()
+    assert change("yug", "correct horse battery", "short-admin").status_code == 400
+    assert change("yug", "correct horse battery", "a-new-admin-password").json() == {"status": "ok"}
+    r = central.http.post("/api/login", headers=H, json={"id": "yug", "password": "a-new-admin-password"})
+    assert r.json()["go"] == "/admin/"
+    assert central.http.post("/api/password", json={"id": "acme", "current": "x", "new": "y" * 12}).status_code == 403  # no header

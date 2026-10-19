@@ -32,6 +32,19 @@
       </div>
       <button class="login-btn" onclick="doLogin()">Sign in →</button>
       <div class="login-err" id="login-err">Wrong ID or password.</div>
+      <div style="text-align:center;margin-top:14px">
+        <a href="#" onclick="togglePwChange();return false" style="color:inherit;opacity:.75;font-size:13px">Change password</a>
+      </div>
+      <div id="pw-change" style="display:none;margin-top:14px">
+        <div style="margin-bottom:10px"><label class="field-label">Current password</label>
+          <input class="field-input" type="password" id="pw-current" autocomplete="current-password"></div>
+        <div style="margin-bottom:10px"><label class="field-label">New password (10+ characters)</label>
+          <input class="field-input" type="password" id="pw-new" autocomplete="new-password"></div>
+        <div style="margin-bottom:10px"><label class="field-label">New password again</label>
+          <input class="field-input" type="password" id="pw-new2" autocomplete="new-password"></div>
+        <button class="login-btn" onclick="changeMyPassword()">Change password</button>
+        <div id="pw-msg" style="margin-top:8px;font-size:12px;text-align:center"></div>
+      </div>
     </div>
     <p class="login-footer">Agrocast Analytics Pvt Ltd · Authorized access only</p>
   </div>
@@ -109,15 +122,6 @@
         <div id="setup-list" style="font-size:13px">Loading…</div>
       </div>
 
-      <!-- ACCOUNT: the client sets their own password -->
-      <div class="sidebar-section">
-        <div class="section-hd">Your password</div>
-        <div class="field-group"><label>Current password</label><input type="password" id="pw-current" autocomplete="current-password"></div>
-        <div class="field-group"><label>New password (10+ characters)</label><input type="password" id="pw-new" autocomplete="new-password"></div>
-        <div class="field-group"><label>New password again</label><input type="password" id="pw-new2" autocomplete="new-password"></div>
-        <button class="connect-btn" onclick="changeMyPassword()">Change password</button>
-        <div id="pw-msg" style="margin-top:8px;font-size:12px"></div>
-      </div>
 
       <!-- CAMERA MANAGER -->
       <div class="sidebar-section">

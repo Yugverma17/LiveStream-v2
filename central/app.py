@@ -55,7 +55,12 @@ def create_app(settings, registry=None, fleet=None, secrets=None, commands=None,
     ops = Operations(registry, fleet, secrets, commands, edge_releases, signer, jobs, status, settings,
                      sleep=sleep, clock=clock)
     autostop = AutoStop(registry, status, fleet, clock=clock)
-    setup = DeviceSetup(registry, signer.key, settings)
+    setup = DeviceSetup(registry, signer.key, settings, agent_releases)
+    ops.setup = setup
+    try:
+        setup.ensure_all()                        # cameras made before this existed get theirs too
+    except Exception:
+        log.exception("could not prepare devices for existing cameras")
     ticker = Ticker(autostop.tick, every_s=60)
 
     @asynccontextmanager

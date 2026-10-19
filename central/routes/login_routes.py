@@ -52,4 +52,38 @@ def build(registry, signer, throttle, cookie_secure):
         registry.log(who or "?", "login_failed", detail=ip)
         error(401, "wrong ID or password")
 
+    @r.post("/password")
+    def change_password(request: Request, data=Depends(json_object)):
+        """Change a password from the sign-in screen: ID + current password + new password.
+        Works for clients and for admins; nobody else ever needs to know it."""
+        who, current, new = (str(data.get(k, "")) for k in ("id", "current", "new"))
+        who = who.strip()
+        ip = client_ip(request)
+        key = (ip, "password", who.lower())
+        if throttle.blocked(key):
+            error(429, "too many attempts, try again in a few minutes")
+        admin_hash = registry.admin_password_hash(who)
+        is_admin = bool(admin_hash) and security.verify_password(current, admin_hash)
+        client_id = who.lower()
+        client_hash = None if is_admin else registry.portal_password_hash(client_id)
+        is_client = bool(client_hash) and security.verify_password(current, client_hash)
+        if not (is_admin or is_client):
+            if not admin_hash and not client_hash:
+                security.verify_password(current, _DUMMY_HASH)          # same time for unknown names
+            throttle.failed(key)
+            registry.log(who or "?", "password_change_failed", detail=ip)
+            error(403, "wrong ID or current password")
+        minimum = 12 if is_admin else 10
+        if len(new) < minimum:
+            error(400, f"use at least {minimum} characters")
+        if new == current:
+            error(400, "the new password is the same as the old one")
+        throttle.succeeded(key)
+        if is_admin:
+            registry.add_admin(who, security.hash_password(new))
+        else:
+            registry.set_portal_password(client_id, security.hash_password(new))
+        registry.log(who if is_admin else client_id, "change_own_password", None if is_admin else client_id, ip)
+        return {"status": "ok"}
+
     return r

@@ -127,6 +127,7 @@ def build(registry, fleet, secrets, status, releases, edge_releases, ops, signer
             cam = registry.add_camera(client_id, str(data.get("camera_id", "")), data.get("name"),
                                       str(data.get("stream", "")), int(data.get("server_id", 0)))
         registry.log(user, "add_camera", client_id, cam["camera_id"])
+        setup.ensure_for_camera(client_id, cam["camera_id"], user)      # its PC file + MK15, in the portal
         return cam
 
     @r.post("/clients/{client_id}/devices")

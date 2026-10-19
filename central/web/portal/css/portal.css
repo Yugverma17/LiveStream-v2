@@ -543,3 +543,15 @@ input[type=range]::-moz-range-thumb{width:14px;height:14px;background:var(--g3);
   button,.tab-btn,.cam-btn,.stream-action,.stream-type-btn,.gimbal-btn,.gimbal-zoom-btn,
   .class-item,.model-opt,.theme-toggle,.detect-box,.ctrl-btn{touch-action:manipulation;}
 }
+
+
+/* Set up your drones: one folded row per drone */
+.setup-cam { border-top: 1px solid rgba(255,255,255,.08); padding: 6px 0; }
+.setup-cam summary { cursor: pointer; font-weight: 600; font-size: 13px; padding: 4px 0; }
+.setup-row { display: flex; gap: 6px; flex-wrap: wrap; margin: 6px 0 4px; }
+.setup-btn { flex: 1; min-width: 70px; text-align: center; padding: 6px 8px; border-radius: 6px; font-size: 12px;
+  font-weight: 600; text-decoration: none; border: 1px solid rgba(255,255,255,.15); background: rgba(61,220,132,.12);
+  color: inherit; cursor: pointer; font-family: inherit; }
+.setup-btn:hover { background: rgba(61,220,132,.25); }
+.setup-note { font-size: 11px; opacity: .7; margin-top: 4px; }
+.setup-code { font-size: 18px; font-weight: 700; letter-spacing: 2px; opacity: 1; margin-right: 6px; }

@@ -41,6 +41,7 @@ class Operations:
         self.settings = settings
         self.sleep, self.clock = sleep, clock
         self.wait_every_s, self.wait_timeout_s = wait_every_s, wait_timeout_s
+        self.setup = None                         # DeviceSetup, set by the app
 
     # ------------------------------------------------------------------ helpers
     def _server(self, server_id):
@@ -108,6 +109,8 @@ class Operations:
             for _ in range(int(spec["cameras"])):
                 stream, number = streams.pop(0), number + 1
                 self.registry.add_camera(client_id, f"cam_{stream}", f"Drone {number}", stream, server["id"])
+                if self.setup:                    # its drone PC file and MK15 entry, ready in the portal
+                    self.setup.ensure_for_camera(client_id, f"cam_{stream}", actor)
             self.registry.log(actor, "provision_server", client_id, f"{iid} {spec['instance_type']}")
             job = self.jobs.submit("setup", f"{client_id} {iid}", actor,
                                    lambda say, sid=server["id"]: self._setup(sid, say))
