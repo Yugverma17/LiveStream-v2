@@ -1,7 +1,7 @@
 # AI worker (GPU edge server). Installed into the Deep Learning AMI's PyTorch environment,
 # which already provides torch, torchvision and CUDA.
 ultralytics>=8.2
-supervision>=0.20
+supervision>=0.20,<0.27   # 0.27+ dropped sv.ByteTrack (tracking.py needs it)
 torchreid
 opencv-python
 numpy
