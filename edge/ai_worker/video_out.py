@@ -32,6 +32,9 @@ class FfmpegWriter:
             "-pix_fmt", "yuv420p",
             "-profile:v", "baseline",
             "-bf", "0",                   # no B-frames: no reordering delay
+            # a full picture every `fps` frames (~1-2 s at the detector's real rate): a viewer
+            # starts on one, so with ffmpeg's default (250) switching to AI took 8-17 s
+            "-g", str(fps),
             "-b:v", "2500k", "-maxrate", "3000k", "-bufsize", "6000k",
             "-f", "flv", rtmp_url,
         ]

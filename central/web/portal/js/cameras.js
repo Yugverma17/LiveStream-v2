@@ -121,7 +121,7 @@ async function connectCamera(cam){
     await new Promise(res=>{
       if(pc.iceGatheringState==='complete'){res();return;}
       pc.onicegatheringstatechange=()=>{if(pc.iceGatheringState==='complete')res();};
-      setTimeout(res,3000);
+      setTimeout(res,1000);   // the server has a public IP, so local candidates are enough to start
     });
     const resp=await fetch(url,{method:'POST',headers:{'Content-Type':'application/sdp'},body:pc.localDescription.sdp});
     if(!resp.ok)throw new Error('WHEP '+resp.status);
