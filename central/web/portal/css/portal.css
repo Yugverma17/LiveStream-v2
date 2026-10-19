@@ -555,3 +555,11 @@ input[type=range]::-moz-range-thumb{width:14px;height:14px;background:var(--g3);
 .setup-btn:hover { background: rgba(61,220,132,.25); }
 .setup-note { font-size: 11px; opacity: .7; margin-top: 4px; }
 .setup-code { font-size: 18px; font-weight: 700; letter-spacing: 2px; opacity: 1; margin-right: 6px; }
+
+/* sign-in / change-password screens */
+.login-switch{text-align:center;margin-top:16px;}
+.login-switch a{color:inherit;opacity:.75;font-size:13px;}
+.login-switch a:hover{opacity:1;}
+.login-ok{margin-top:12px;font-size:12px;color:var(--accent,#16c79a);text-align:center;font-family:'JetBrains Mono',monospace;}
+.login-ok:empty{display:none;}
+.pw-title{font-size:15px;font-weight:700;letter-spacing:1px;text-transform:uppercase;margin-bottom:18px;text-align:center;}

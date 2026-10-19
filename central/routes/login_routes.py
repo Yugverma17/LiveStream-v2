@@ -10,8 +10,8 @@ Every client and every admin has their own password, checked here on the server.
 
 from fastapi import APIRouter, Depends, Request, Response
 
-from .. import security
-from ..deps import client_ip, error, json_object, same_site_only
+from .. import client_passwords, security
+from ..deps import client_ip, error, json_object, same_site_only, user_errors
 from . import admin_routes, portal_routes
 
 # compared against when a name doesn't exist, so a wrong name takes as long as a wrong
@@ -19,7 +19,7 @@ from . import admin_routes, portal_routes
 _DUMMY_HASH = security.hash_password("no such user")
 
 
-def build(registry, signer, throttle, cookie_secure):
+def build(registry, signer, throttle, cookie_secure, secrets=None):
     r = APIRouter(prefix="/api", dependencies=[Depends(same_site_only)])
 
     @r.post("/login")
@@ -82,7 +82,8 @@ def build(registry, signer, throttle, cookie_secure):
         if is_admin:
             registry.add_admin(who, security.hash_password(new))
         else:
-            registry.set_portal_password(client_id, security.hash_password(new))
+            with user_errors():
+                client_passwords.save(registry, secrets, client_id, new)   # admins can see the new one
         registry.log(who if is_admin else client_id, "change_own_password", None if is_admin else client_id, ip)
         return {"status": "ok"}
 

@@ -9,7 +9,8 @@ the audit log (who, what, when).
   POST /admin/api/clients/{id}/cameras     {camera_id, name, stream, server_id}
   POST /admin/api/clients/{id}/devices     {kind: remote|launcher, camera_id, label} -> token ONCE
   POST /admin/api/devices/{id}/revoke
-  POST /admin/api/clients/{id}/portal-password   {password}
+  POST /admin/api/clients/{id}/portal-password   {password} or {generate: true} -> the password
+  GET  /admin/api/clients/{id}/portal-password   the client's current password (audited)
   GET  /admin/api/clients/{id}/api-key     reveal (audited)
   POST /admin/api/servers/{id}/start | /stop
   GET  /admin/api/agent/releases     POST /admin/api/agent/publish     POST /admin/api/agent/current {version}
@@ -29,7 +30,7 @@ the audit log (who, what, when).
 
 from fastapi import APIRouter, Depends, Request, Response
 
-from .. import security, sizing
+from .. import client_passwords, security, sizing
 from ..deps import apk_response, client_ip, error, exe_response, json_object, same_site_only, user_errors
 from ..cloud import CloudError
 from ..registry import ADMIN_NAME, INSTANCE_ID
@@ -101,11 +102,21 @@ def build(registry, fleet, secrets, status, releases, edge_releases, ops, signer
     # ---------------------------------------------------------------- clients
     @r.post("/clients")
     def create_client(data=Depends(json_object), user=Depends(admin)):
+        client_id = str(data.get("id", "")).strip().lower()
+        if registry.client(client_id):
+            error(409, f"client ID '{client_id}' is already taken - choose another")
         with user_errors():
-            c = registry.create_client(str(data.get("id", "")).strip(), data.get("name"),
-                                       data.get("plan"), data.get("cameras", 1))
+            c = registry.create_client(client_id, data.get("name"), data.get("plan"), data.get("cameras", 1))
         registry.log(user, "create_client", c["id"], f"{c['plan']} x{c['cameras']}")
-        return {**c, "recommended": sizing.recommend(c["plan"], c["cameras"])}
+        # its website password: made here, shown to the admin, kept so it can be looked up later
+        password = client_passwords.new_password(c["id"])
+        try:
+            client_passwords.save(registry, secrets, c["id"], password)
+            registry.log(user, "set_portal_password", c["id"], "generated")
+        except CloudError:
+            password = None                       # the admin sets one from the client's page
+        return {**registry.client(c["id"]), "portal_password": password,
+                "recommended": sizing.recommend(c["plan"], c["cameras"])}
 
     @r.post("/clients/{client_id}/servers")
     def attach_server(client_id: str, data=Depends(json_object), user=Depends(admin)):
@@ -194,12 +205,22 @@ def build(registry, fleet, secrets, status, releases, edge_releases, ops, signer
     @r.post("/clients/{client_id}/portal-password")
     def portal_password(client_id: str, data=Depends(json_object), user=Depends(admin)):
         client_or_404(client_id)
-        password = str(data.get("password", ""))
+        generate = bool(data.get("generate"))
+        password = client_passwords.new_password(client_id) if generate else str(data.get("password", ""))
         if len(password) < MIN_PASSWORD:
             error(400, f"use at least {MIN_PASSWORD} characters")
-        registry.set_portal_password(client_id, security.hash_password(password))
-        registry.log(user, "set_portal_password", client_id)
-        return {"status": "ok"}
+        with user_errors():
+            client_passwords.save(registry, secrets, client_id, password)
+        registry.log(user, "set_portal_password", client_id, "generated" if generate else None)
+        return {"status": "ok", "password": password}
+
+    @r.get("/clients/{client_id}/portal-password")
+    def show_portal_password(client_id: str, user=Depends(admin)):
+        client_or_404(client_id)
+        with user_errors():
+            password = client_passwords.current(secrets, client_id)
+        registry.log(user, "reveal_portal_password", client_id)
+        return {"password": password, "set": bool(registry.client(client_id)["has_portal_password"])}
 
     @r.post("/clients/{client_id}/delete")
     def delete_client(client_id: str, data=Depends(json_object), user=Depends(admin)):

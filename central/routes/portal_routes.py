@@ -14,7 +14,7 @@ import re
 from fastapi import APIRouter, Depends, Request, Response
 from starlette.concurrency import run_in_threadpool
 
-from .. import security
+from .. import client_passwords, security
 from ..cloud import CloudError
 from ..deps import (apk_response, client_ip, error, exe_response, json_object, limited_body, same_site_only,
                     user_errors)
@@ -54,8 +54,7 @@ def build(registry, status, secrets, edge, signer, throttle, cookie_secure, setu
 
     @r.post("/password")
     def change_password(request: Request, data=Depends(json_object), client_id=Depends(current_client)):
-        """The client changes their own password. Agrocast never needs to know it (admins open a
-        client's panel from the control room instead)."""
+        """The client changes their own password (admins see the new one in the control room)."""
         current, new = str(data.get("current", "")), str(data.get("new", ""))
         key = (client_ip(request), "password", client_id)
         if throttle.blocked(key):
@@ -68,7 +67,8 @@ def build(registry, status, secrets, edge, signer, throttle, cookie_secure, setu
         if new == current:
             error(400, "the new password is the same as the old one")
         throttle.succeeded(key)
-        registry.set_portal_password(client_id, security.hash_password(new))
+        with user_errors():
+            client_passwords.save(registry, secrets, client_id, new)
         registry.log(client_id, "change_own_password", client_id, client_ip(request))
         return {"status": "ok"}
 

@@ -182,6 +182,15 @@ class Secrets:
             self._cache[(client_id, name)] = value
         return value
 
+    def put(self, client_id, name, value):
+        """Store (or replace) a secret."""
+        _wrap(lambda: self.ssm.put_parameter(Name=self.parameter_name(client_id, name), Value=value,
+                                             Type="SecureString", Overwrite=True,
+                                             Description=f"Agrocast {name} for {client_id}"),
+              f"store {name}")
+        with self._lock:
+            self._cache[(client_id, name)] = value
+
     # the two secrets every client has
     def api_key(self, client_id):
         return self.get(client_id, "api_key")
@@ -197,10 +206,11 @@ class Secrets:
 
     def delete_all(self, client_id):
         """Remove a client's secrets from Parameter Store (missing ones are fine)."""
-        names = [self.parameter_name(client_id, n) for n in ("api_key", "publish_pass")]
+        kinds = ("api_key", "publish_pass", "portal_password")
+        names = [self.parameter_name(client_id, n) for n in kinds]
         _wrap(lambda: self.ssm.delete_parameters(Names=names), f"delete secrets of {client_id}")
         with self._lock:
-            for n in ("api_key", "publish_pass"):
+            for n in kinds:
                 self._cache.pop((client_id, n), None)
 
 

@@ -597,15 +597,28 @@ async function sizingPreview() {
 async function createClient() {
   const body = {id: $('nc-id').value.trim().toLowerCase(), name: $('nc-name').value.trim(), plan: $('nc-plan').value,
                 cameras: +$('nc-cams').value || 1};
-  try {
-    await api('/clients', 'POST', body);
-    if ($('nc-provision').checked) {
+  let made;
+  try { made = await api('/clients', 'POST', body); }
+  catch (e) { $('nc-err').textContent = e.message; return; }
+  let note = 'Client created.';
+  if ($('nc-provision').checked) {
+    try {
       const r = await api(`/clients/${enc(body.id)}/provision`, 'POST', {});
-      toast(`Creating ${r.servers.length} server(s). Follow it under Jobs.`);
-    } else toast('Client created');
-    closeModal();
-    location.hash = `client/${body.id}`;
-  } catch (e) { $('nc-err').textContent = e.message; }
+      note = `Client created. Creating ${r.servers.length} server(s): follow it under Jobs.`;
+    } catch (e) { note = `Client created, but the server(s) could not be started: ${e.message}`; }
+  }
+  location.hash = `client/${body.id}`;
+  openModal(`${esc(made.name)} is ready`, `
+    <p>${esc(note)}</p>
+    ${made.portal_password ? `
+      <p>The client signs in on <b>livestreamxk.com</b> with:</p>
+      <div class="cred"><span class="dim">Client ID</span><b>${esc(made.id)}</b>
+        <span class="dim">Password</span><b id="new-pw">${esc(made.portal_password)}</b></div>
+      <p class="dim small">You can see it again (and the new one if the client changes it) under <b>Portal password</b> on the client's page.</p>
+      <div class="actions"><button class="btn" onclick="copy('Client ID: ${esc(made.id)}\nPassword: ' + $('new-pw').textContent)">Copy ID and password</button>
+        <button class="btn primary" onclick="closeModal()">Done</button></div>`
+    : `<p class="warn">No password could be made (AWS did not answer). Set one under <b>Portal password</b>.</p>
+       <div class="actions"><button class="btn primary" onclick="closeModal()">Done</button></div>`}`);
 }
 
 function provision(cid) {
@@ -755,21 +768,41 @@ function revokeDevice(id) {
 }
 
 // ------------------------------------------------------------------ client settings
-function openPortalPassword(cid) {
-  openModal(`Portal password for ${cid}`, `
-    <p class="dim">The client signs in to the website with client ID <b>${esc(cid)}</b> and this password.</p>
-    <label>New password (10+ characters)<input id="pp-pass" type="text" autocomplete="off"></label>
-    <div class="actions"><button class="btn" onclick="$('pp-pass').value=randomPassword()">Generate</button>
-      <button class="btn primary" onclick="setPortalPassword('${esc(cid)}')">Save</button></div>
-    <div class="err" id="pp-err"></div>`);
+// The client's current website password (also the one they changed it to), new ones
+// generated as <client id>@<digits>, or one typed here. Every look is in the activity log.
+async function openPortalPassword(cid) {
+  openModal(`Portal password for ${esc(cid)}`, '<div class="dim">Loading…</div>');
+  let cur = null;
+  try { cur = await api(`/clients/${enc(cid)}/portal-password`); }
+  catch (e) { $('modal-body').innerHTML = `<div class="err">${esc(e.message)}</div>`; return; }
+  const now = cur.password
+    ? `<div class="cred"><span class="dim">Client ID</span><b>${esc(cid)}</b>
+         <span class="dim">Password</span><b id="pp-now">${esc(cur.password)}</b></div>
+       <div class="actions"><button class="btn" onclick="copy('Client ID: ${esc(cid)}\nPassword: ' + $('pp-now').textContent)">Copy ID and password</button></div>`
+    : `<p class="warn">${cur.set ? 'This password was set before passwords were kept, so it can\'t be shown. Generate a new one and give it to the client.'
+                                  : 'No password yet: the client can\'t sign in.'}</p>`;
+  $('modal-body').innerHTML = `
+    <p class="dim">The client signs in on livestreamxk.com with client ID <b>${esc(cid)}</b> and this password.
+      If they change it, the new one shows here.</p>
+    ${now}
+    <h4 style="margin:18px 0 6px">Give a new password</h4>
+    <div class="actions"><button class="btn primary" onclick="setPortalPassword('${esc(cid)}', true)">Generate new (${esc(cid)}@digits)</button></div>
+    <label>Or type one (10+ characters)<input id="pp-pass" type="text" autocomplete="off"></label>
+    <div class="actions"><button class="btn" onclick="setPortalPassword('${esc(cid)}', false)">Save this one</button></div>
+    <p class="dim small">The old password stops working at once.</p>
+    <div class="err" id="pp-err"></div>`;
 }
-function randomPassword() {
+function randomPassword() {             // for admin passwords (Admins window)
   const a = new Uint8Array(12); crypto.getRandomValues(a);
   return Array.from(a, b => 'abcdefghjkmnpqrstuvwxyz23456789'[b % 31]).join('').replace(/(.{4})(?=.)/g, '$1-');
 }
-async function setPortalPassword(cid) {
-  try { await api(`/clients/${enc(cid)}/portal-password`, 'POST', {password: $('pp-pass').value}); closeModal(); toast('Saved'); refresh(); }
-  catch (e) { $('pp-err').textContent = e.message; }
+async function setPortalPassword(cid, generate) {
+  try {
+    await api(`/clients/${enc(cid)}/portal-password`, 'POST', generate ? {generate: true} : {password: $('pp-pass').value});
+    toast('New password saved');
+    openPortalPassword(cid);
+    refresh();
+  } catch (e) { $('pp-err').textContent = e.message; }
 }
 
 async function revealKey(cid) {

@@ -105,7 +105,7 @@ def create_app(settings, registry=None, fleet=None, secrets=None, commands=None,
     app.include_router(agent_routes.build(agent_releases, settings.termux_dir, settings.public_url, registry))
     app.include_router(edge_routes.build(ops, edge_releases))
     app.include_router(login_routes.build(registry, signer, security.LoginThrottle(clock=clock),
-                                          settings.cookie_secure))
+                                          settings.cookie_secure, secrets))
     app.include_router(portal_routes.build(registry, status, secrets, edge, signer,
                                            security.LoginThrottle(clock=clock), settings.cookie_secure, setup,
                                            settings.remote_apk))

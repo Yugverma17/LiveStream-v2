@@ -123,3 +123,8 @@ main > *, .code-wrap > * { min-width: 0; }
 .cost-table td + td { white-space: nowrap; }
 .cost-summary { margin: 4px 0 14px; line-height: 1.7; }
 .cost-table th.num { text-align: right; }
+
+/* a client's sign-in details */
+.cred { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; padding: 12px 14px; margin: 8px 0;
+  background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; font-family: 'JetBrains Mono', monospace; }
+.cred b { user-select: all; font-size: 15px; }

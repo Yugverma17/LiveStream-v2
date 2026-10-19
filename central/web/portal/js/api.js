@@ -105,30 +105,43 @@ async function getPairingCode(id) {
   } catch (e) { out.textContent = 'Could not reach the server.'; }
 }
 
-function togglePwChange() {
-  const box = document.getElementById('pw-change');
-  box.style.display = box.style.display === 'none' ? 'block' : 'none';
+// Sign-in screen <-> change-password screen (one box at a time, like most websites)
+function showPwChange(on) {
+  const $ = id => document.getElementById(id);
+  $('signin-view').style.display = on ? 'none' : '';
+  $('pw-view').style.display = on ? '' : 'none';
+  $('pw-msg').style.display = 'none';
+  $('login-err').style.display = 'none';
+  if (on) {
+    $('login-ok').textContent = '';
+    $('pw-id').value = $('client-id').value.trim();
+    ['pw-current', 'pw-new', 'pw-new2'].forEach(id => { $(id).value = ''; });
+    ($('pw-id').value ? $('pw-current') : $('pw-id')).focus();
+  }
 }
 
-// From the sign-in screen: the ID field above + current + new password. No need to sign in.
+// ID + current + new password; no need to sign in first. Done -> back to sign-in.
 async function changeMyPassword() {
-  const msg = document.getElementById('pw-msg');
-  const id = document.getElementById('client-id').value.trim();
-  const cur = document.getElementById('pw-current').value, n1 = document.getElementById('pw-new').value,
-        n2 = document.getElementById('pw-new2').value;
-  const say = (text, ok) => { msg.textContent = text; msg.style.color = ok ? 'var(--green, #3ddc84)' : 'var(--red, #ff5c5c)'; };
-  if (!id) return say('Type your client ID (or admin username) above first.');
-  if (n1 !== n2) return say('The two new passwords are different.');
-  if (n1.length < 10) return say('Use at least 10 characters.');
+  const $ = id => document.getElementById(id);
+  const msg = $('pw-msg');
+  const say = text => { msg.textContent = text; msg.style.display = 'block'; };
+  const id = $('pw-id').value.trim(), cur = $('pw-current').value, n1 = $('pw-new').value, n2 = $('pw-new2').value;
+  if (!id) return say('Type your client ID (or admin username).');
+  if (!cur) return say('Type your current password.');
+  if (n1.length < 10) return say('The new password needs at least 10 characters.');
+  if (n1 !== n2) return say('The new password and the confirmation are different.');
   try {
     const r = await fetch('/api/password', {method: 'POST', credentials: 'same-origin',
                                             headers: {'Content-Type': 'application/json', 'X-Requested-With': 'agrocast'},
                                             body: JSON.stringify({id, current: cur, new: n1})});
     const d = await r.json().catch(() => ({}));
     if (!r.ok) return say(d.error || 'Could not change the password.');
-    ['pw-current', 'pw-new', 'pw-new2'].forEach(id => { document.getElementById(id).value = ''; });
-    say('Password changed. Sign in with the new one.', true);
-  } catch (e) { say('Could not reach the server.'); }
+  } catch (e) { return say('Could not reach the server.'); }
+  showPwChange(false);
+  $('client-id').value = id;
+  $('password').value = '';
+  $('login-ok').textContent = 'Password changed. Sign in with your new password.';
+  $('password').focus();
 }
 
 async function portalLogout() {
