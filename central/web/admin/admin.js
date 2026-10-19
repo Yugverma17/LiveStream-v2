@@ -821,4 +821,50 @@ function setCurrent(base, version) {
   act(() => api(`/${base}/current`, 'POST', {version}), `Shared version is now ${version}`).then(() => closeModal());
 }
 
+// ------------------------------------------------------------------ admins (who can sign in here)
+async function openAdmins() {
+  try {
+    const r = await api('/admins');
+    openModal('Admins', `<table>
+      <tr><th>Username</th><th>Added</th><th></th></tr>
+      ${r.admins.map(a => `<tr><td>${esc(a.username)}${a.username === r.you ? ' <span class="tag">you</span>' : ''}</td>
+        <td>${esc(when(a.created_at))}</td>
+        <td><button class="btn small" data-name="${esc(a.username)}" onclick="editAdmin(this.dataset.name)">Reset password</button>
+          ${a.username === r.you || r.admins.length < 2 ? '' :
+            `<button class="btn small danger" data-name="${esc(a.username)}" onclick="removeAdmin(this.dataset.name)">Remove</button>`}</td></tr>`).join('')}
+      </table>
+      <h3 id="adm-heading" style="margin-top:18px">Add an admin</h3>
+      <p class="dim small">Admins sign in on the website with this username and password, and can do everything here.
+        To change your own password, use "Change password" on the website's sign-in screen.</p>
+      <label>Username<input id="adm-user" autocomplete="off"></label>
+      <label>Password (12+ characters)<input id="adm-pass" type="text" autocomplete="off"></label>
+      <div class="actions"><button class="btn" onclick="$('adm-pass').value=randomPassword()">Generate</button>
+        <button class="btn primary" onclick="saveAdmin()">Save</button></div>
+      <div class="err" id="adm-err"></div><div id="adm-done"></div>`);
+  } catch (e) { toast(e.message, true); }
+}
+function editAdmin(name) {
+  $('adm-heading').textContent = `New password for ${name}`;
+  $('adm-user').value = name;
+  $('adm-pass').value = '';
+  $('adm-pass').focus();
+}
+async function saveAdmin() {
+  const username = $('adm-user').value.trim(), password = $('adm-pass').value;
+  try {
+    const r = await api('/admins', 'POST', {username, password});
+    toast(r.status === 'added' ? `${username} added` : `New password saved for ${username}`);
+    await openAdmins();
+    if ($('adm-done')) $('adm-done').innerHTML = `<p class="dim small">Give ${esc(username)} this password now (it isn't shown again):</p>
+      <div class="secret">${esc(password)}</div>
+      <div class="actions"><button class="btn small" data-pw="${esc(password)}" onclick="copy(this.dataset.pw)">Copy</button></div>`;
+    refresh();
+  } catch (e) { $('adm-err').textContent = e.message; }
+}
+async function removeAdmin(name) {
+  if (!confirm(`Remove admin ${name}? They are signed out and can't sign in again.`)) return;
+  await act(() => api(`/admins/${enc(name)}/remove`, 'POST'), `${name} removed`);
+  openAdmins();
+}
+
 start();

@@ -108,7 +108,7 @@ For bench testing without central, put `api_base` and `api_key` in `agent.json` 
 | `deploy/install_central.sh` | install or update central on the website machine |
 
 Run: `python -m central` (on the website machine, behind its web server).
-Add an admin: `python -m central create-admin <name>`.
+Add an admin: "Admins" in the control room (top bar); the first one with `python -m central create-admin <name>`.
 AWS access comes from the machine's IAM role; the policy it needs is `central/iam-policy.json`.
 
 ## Edge server boot, module by module

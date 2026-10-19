@@ -14,6 +14,9 @@ the audit log (who, what, when).
   POST /admin/api/servers/{id}/start | /stop
   GET  /admin/api/agent/releases     POST /admin/api/agent/publish     POST /admin/api/agent/current {version}
   GET  /admin/api/audit
+  GET  /admin/api/admins                   who can sign in to the control room (never their passwords)
+  POST /admin/api/admins                   {username, password}: add an admin, or reset one's password
+  POST /admin/api/admins/{name}/remove     not yourself, never the last one
   GET  /admin/api/costs?fresh=1            the AWS bill, this month and last: per client, shared, credits, tax
   GET  /admin/api/clients/{id}/costs?fresh=1  one client's part of it
   GET  /admin/api/clients/{id}                          one client's page
@@ -29,7 +32,7 @@ from fastapi import APIRouter, Depends, Request, Response
 from .. import security, sizing
 from ..deps import apk_response, client_ip, error, exe_response, json_object, same_site_only, user_errors
 from ..cloud import CloudError
-from ..registry import INSTANCE_ID
+from ..registry import ADMIN_NAME, INSTANCE_ID
 
 COOKIE = "agro_admin"
 SESSION_S = 8 * 3600
@@ -446,5 +449,33 @@ def build(registry, fleet, secrets, status, releases, edge_releases, ops, signer
     @r.get("/audit")
     def audit(limit: int = 100, user=Depends(admin)):
         return {"entries": registry.audit(min(max(limit, 1), 1000))}
+
+    # ---------------------------------------------------------------- admins
+    @r.get("/admins")
+    def admins(user=Depends(admin)):
+        return {"admins": registry.admins(), "you": user}
+
+    @r.post("/admins")
+    def save_admin(data=Depends(json_object), user=Depends(admin)):
+        name, password = str(data.get("username", "")).strip(), str(data.get("password", ""))
+        if not ADMIN_NAME.fullmatch(name):
+            error(400, "username: 2-40 letters, digits or . _ @ - (no spaces)")
+        if len(password) < security.MIN_ADMIN_PASSWORD:
+            error(400, f"use at least {security.MIN_ADMIN_PASSWORD} characters")
+        exists = bool(registry.admin_password_hash(name))
+        if not exists and registry.client(name.lower()):
+            error(409, f"{name} is a client ID; pick another username")    # one sign-in box for both
+        registry.add_admin(name, security.hash_password(password))
+        registry.log(user, "reset_admin_password" if exists else "add_admin", name)
+        return {"status": "reset" if exists else "added", "username": name}
+
+    @r.post("/admins/{name}/remove")
+    def remove_admin(name: str, user=Depends(admin)):
+        if name == user:
+            error(400, "you can't remove yourself; ask another admin")
+        with user_errors():
+            registry.remove_admin(name)
+        registry.log(user, "remove_admin", name)
+        return {"status": "removed"}
 
     return r

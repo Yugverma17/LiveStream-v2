@@ -139,8 +139,9 @@ is written to an audit log.
 
 Cookies are HttpOnly and SameSite; every non-GET request must also carry
 `X-Requested-With: agrocast`, which another website can't add. Logins are throttled
-after 5 wrong passwords. Admins are created on the server with
-`python -m central create-admin <name>`.
+after 5 wrong passwords. Admins add, reset and remove other admins in the control
+room (the "Admins" button; nobody can remove themselves or the last admin). The very
+first admin is created on the server with `python -m central create-admin <name>`.
 
 Central runs on the website's machine on `127.0.0.1:8000`; the website's web server
 forwards `/api/` and `/admin/` to it, so it shares the site's HTTPS.

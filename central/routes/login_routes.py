@@ -73,7 +73,7 @@ def build(registry, signer, throttle, cookie_secure):
             throttle.failed(key)
             registry.log(who or "?", "password_change_failed", detail=ip)
             error(403, "wrong ID or current password")
-        minimum = 12 if is_admin else 10
+        minimum = security.MIN_ADMIN_PASSWORD if is_admin else admin_routes.MIN_PASSWORD
         if len(new) < minimum:
             error(400, f"use at least {minimum} characters")
         if new == current:

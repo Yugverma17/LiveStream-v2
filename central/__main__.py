@@ -9,8 +9,7 @@ import sys
 
 from . import security, settings
 from .registry import Registry
-
-MIN_ADMIN_PASSWORD = 12
+from .security import MIN_ADMIN_PASSWORD
 
 
 def create_admin(cfg, username):

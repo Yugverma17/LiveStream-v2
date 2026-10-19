@@ -17,6 +17,7 @@ import threading
 import time
 
 SCRYPT_N, SCRYPT_R, SCRYPT_P = 2 ** 14, 8, 1
+MIN_ADMIN_PASSWORD = 12
 
 
 # ---------------------------------------------------------------------- passwords

@@ -16,6 +16,7 @@ DEVICE_KINDS = ("remote", "launcher")
 CLIENT_ID = re.compile(r"^[a-z0-9][a-z0-9-]{1,30}$")
 NAME_ID = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
 INSTANCE_ID = re.compile(r"^i-[0-9a-f]{8,17}$")
+ADMIN_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.@-]{1,39}$")     # typed into the sign-in box as is
 CLIENT_COLUMNS = ("SELECT id, name, plan, cameras, auto_stop_minutes, created_at, edge_version, agent_version, "
                   "portal_password_hash IS NOT NULL AS has_portal_password ")
 
@@ -111,8 +112,23 @@ class Registry:
 
     # ---------------------------------------------------------------- admins
     def add_admin(self, username, password_hash):
+        """Add an admin, or give an existing one a new password (keeps when they were added)."""
         with self._tx() as db:
-            db.execute("INSERT OR REPLACE INTO admins VALUES (?,?,?)", (username, password_hash, self.clock()))
+            if not db.execute("UPDATE admins SET password_hash=? WHERE username=?",
+                              (password_hash, username)).rowcount:
+                db.execute("INSERT INTO admins VALUES (?,?,?)", (username, password_hash, self.clock()))
+
+    def admins(self):
+        return self._all("SELECT username, created_at FROM admins ORDER BY username")
+
+    def remove_admin(self, username):
+        """Remove an admin; the last one never goes, or nobody could sign in to the control room."""
+        with self._tx() as db:
+            if not db.execute("SELECT 1 FROM admins WHERE username=?", (username,)).fetchone():
+                raise KeyError(username)
+            if db.execute("SELECT COUNT(*) FROM admins").fetchone()[0] <= 1:
+                raise ValueError("the last admin can't be removed")
+            db.execute("DELETE FROM admins WHERE username=?", (username,))
 
     def admin_password_hash(self, username):
         row = self._one("SELECT password_hash FROM admins WHERE username=?", (username,))
