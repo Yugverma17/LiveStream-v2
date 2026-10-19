@@ -5,6 +5,7 @@ that can be set up, started and updated from an admin control room.
 
 - **Start here to test it: [docs/SETUP.md](docs/SETUP.md)** (demo on your laptop first, then AWS)
 - Design: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+- Another laptop: [docs/NEW_LAPTOP.md](docs/NEW_LAPTOP.md) · Notes for Claude: [CLAUDE.md](CLAUDE.md)
 - Original code (untouched, read-only): `D:\Projects\Agrocast\LiveStream_original`,
   SHA-256 checksums in `D:\Projects\Agrocast\LiveStream_original_checksums.txt`
 
