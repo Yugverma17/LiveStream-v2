@@ -132,9 +132,10 @@ async function toggleOverlay(camId){
 
 function snapshot(camId){
   const v=document.getElementById('video-'+camId);
+  if(!v)return;
   const c=document.createElement('canvas');c.width=v.videoWidth||1920;c.height=v.videoHeight||1080;
   c.getContext('2d').drawImage(v,0,0);
   const cam=cameras.find(x=>x.id===camId);
   const a=document.createElement('a');a.href=c.toDataURL('image/png');a.download=`${(cam&&cam.name)||camId}_${Date.now()}.png`;a.click();
 }
-function snapshotAll(){cameras.forEach(c=>snapshot(c.id));}
+function snapshotAll(){shownCameras().forEach(c=>snapshot(c.id));}   // the drones on screen

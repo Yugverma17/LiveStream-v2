@@ -563,3 +563,12 @@ input[type=range]::-moz-range-thumb{width:14px;height:14px;background:var(--g3);
 .login-ok{margin-top:12px;font-size:12px;color:var(--accent,#16c79a);text-align:center;font-family:'JetBrains Mono',monospace;}
 .login-ok:empty{display:none;}
 .pw-title{font-size:15px;font-weight:700;letter-spacing:1px;text-transform:uppercase;margin-bottom:18px;text-align:center;}
+
+/* "Show" picker: which drones the video grid shows */
+.show-picker{position:relative;}
+.show-picker summary{list-style:none;}
+.show-picker summary::-webkit-details-marker{display:none;}
+.show-picker-menu{position:absolute;bottom:calc(100% + 6px);left:0;min-width:200px;z-index:80;padding:8px;
+  background:var(--bg2);border:1px solid var(--border2);border-radius:var(--radius-sm,6px);box-shadow:0 8px 24px rgba(0,0,0,.35);}
+.show-picker-menu label{display:flex;align-items:center;gap:8px;padding:6px 4px;font-size:12px;cursor:pointer;color:var(--text);}
+.show-picker-menu .show-all{border-bottom:1px solid var(--border);margin-bottom:4px;padding-bottom:8px;font-weight:700;}

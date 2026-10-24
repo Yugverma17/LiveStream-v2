@@ -32,8 +32,45 @@ function getGridClass(n){
   return'g10';
 }
 
+// ── WHICH DRONES TO SHOW ── all by default; ticked off ones leave the grid and stop
+// receiving video (saves bandwidth). Remembered in this browser only.
+const HIDDEN_KEY='agrocast_hidden_cams';
+let hiddenCams=(()=>{try{return JSON.parse(localStorage.getItem(HIDDEN_KEY)||'[]');}catch(e){return [];}})();
+function saveHiddenCams(){try{localStorage.setItem(HIDDEN_KEY,JSON.stringify(hiddenCams));}catch(e){}}
+function shownCameras(){
+  const s=cameras.filter(c=>hiddenCams.indexOf(c.id)<0);
+  return s.length?s:cameras;                       // never an empty grid
+}
+function renderShowPicker(){
+  const menu=document.getElementById('show-picker-menu');
+  const label=document.getElementById('show-picker-label');
+  if(!menu||!label)return;
+  const shown=shownCameras();
+  label.textContent=shown.length===cameras.length?'Show: all drones'
+    :shown.length===1?'Show: '+shown[0].name:`Show: ${shown.length} of ${cameras.length} drones`;
+  menu.innerHTML=`<label class="show-all"><input type="checkbox" onchange="showAllCams()" ${shown.length===cameras.length?'checked':''}> All drones</label>`+
+    cameras.map(c=>`<label data-cam="${esc(c.id)}"><input type="checkbox" onchange="toggleShownCam(camOf(this),this.checked)" ${shown.indexOf(c)>=0?'checked':''}> ${esc(c.name)}</label>`).join('');
+}
+function toggleShownCam(camId,on){
+  if(on)hiddenCams=hiddenCams.filter(id=>id!==camId);
+  else{
+    if(shownCameras().length<=1){renderShowPicker();return;}   // keep at least one drone on screen
+    if(hiddenCams.indexOf(camId)<0)hiddenCams.push(camId);
+  }
+  saveHiddenCams();renderStreamGrid();
+}
+function showAllCams(){hiddenCams=[];saveHiddenCams();renderStreamGrid();}
+
 function renderStreamGrid(){
   const grid=document.getElementById('stream-grid');
+  renderShowPicker();
+  // drones taken off the screen: save any recording, stop their video
+  Object.keys(streamPCs).forEach(id=>{
+    if(shownCameras().some(c=>c.id===id))return;
+    if(recorders[id])stopCamRecord(id);
+    try{streamPCs[id].close();}catch(e){}
+    delete streamPCs[id];
+  });
   if(!cameras.length){
     grid.className='stream-grid g1';
     grid.innerHTML=`<div style="display:flex;flex-direction:column;align-items:center;justify-content:center;height:100%;color:var(--dim);gap:12px;">
@@ -43,9 +80,10 @@ function renderStreamGrid(){
     </div>`;
     return;
   }
-  const n=cameras.length||1;
+  const shown=shownCameras();
+  const n=shown.length||1;
   grid.className=`stream-grid ${getGridClass(n)}`;
-  grid.innerHTML=cameras.map(c=>{
+  grid.innerHTML=shown.map(c=>{
     const isAI=camStreamType[c.id]==='ai';
     const id=esc(c.id);
     return`<div class="stream-card" id="card-${id}" data-cam="${id}">
@@ -75,8 +113,8 @@ function renderStreamGrid(){
       </div>
     </div>`;
   }).join('');
-  cameras.forEach(c=>connectCamera(c));
-  cameras.forEach(c=>attachGimbalDrag(c.id));
+  shown.forEach(c=>connectCamera(c));
+  shown.forEach(c=>attachGimbalDrag(c.id));
 }
 
 // ── STREAM TYPE ──
@@ -169,4 +207,4 @@ function connectAll(){
   fetchSessions();
   checkSessionStatus();
 }
-function reconnectAll(){cameras.forEach(c=>connectCamera(c));}
+function reconnectAll(){shownCameras().forEach(c=>connectCamera(c));}

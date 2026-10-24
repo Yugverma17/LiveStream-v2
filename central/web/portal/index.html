@@ -340,6 +340,11 @@
     <main class="main-content">
       <div class="stream-grid g1" id="stream-grid"></div>
       <div class="controls-bar">
+        <!-- which drones the grid shows (all by default; remembered in this browser) -->
+        <details class="show-picker" id="show-picker">
+          <summary class="ctrl-btn"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg><span id="show-picker-label">Show: all drones</span></summary>
+          <div class="show-picker-menu" id="show-picker-menu"></div>
+        </details>
         <button class="ctrl-btn" onclick="snapshotAll()">
           <svg viewBox="0 0 24 24"><path d="M23 19a2 2 0 01-2 2H3a2 2 0 01-2-2V8a2 2 0 012-2h4l2-3h6l2 3h4a2 2 0 012 2z"/><circle cx="12" cy="13" r="4"/></svg>Snapshot All
         </button>
