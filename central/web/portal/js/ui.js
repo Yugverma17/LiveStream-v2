@@ -1,7 +1,15 @@
 // ── FULLSCREEN ──
+// Fullscreen the video's tile, not the <video> itself: a fullscreen <video> gets the browser's
+// player bar (timer, pause, menu), which means nothing for a live stream. The tile keeps our
+// own overlays too (detection boxes, temperature readings, follow banner).
 function fullscreen(camId){
   const v=document.getElementById('video-'+camId);
-  if(!document.fullscreenElement)v.requestFullscreen().catch(()=>{});else document.exitFullscreen();
+  if(!v)return;
+  const tile=v.parentElement;
+  const fsEl=document.fullscreenElement||document.webkitFullscreenElement;
+  if(fsEl){(document.exitFullscreen||document.webkitExitFullscreen).call(document);return;}
+  const go=tile.requestFullscreen||tile.webkitRequestFullscreen;
+  if(go){const r=go.call(tile);if(r&&r.catch)r.catch(()=>{});}
 }
 
 // ── THEME ──

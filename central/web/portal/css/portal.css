@@ -572,3 +572,8 @@ input[type=range]::-moz-range-thumb{width:14px;height:14px;background:var(--g3);
   background:var(--bg2);border:1px solid var(--border2);border-radius:var(--radius-sm,6px);box-shadow:0 8px 24px rgba(0,0,0,.35);}
 .show-picker-menu label{display:flex;align-items:center;gap:8px;padding:6px 4px;font-size:12px;cursor:pointer;color:var(--text);}
 .show-picker-menu .show-all{border-bottom:1px solid var(--border);margin-bottom:4px;padding-bottom:8px;font-weight:700;}
+
+/* fullscreen: the whole tile (video + overlays) fills the screen, no browser player bar */
+.video-wrap:fullscreen{width:100vw;height:100vh;background:#000;}
+.video-wrap:-webkit-full-screen{width:100vw;height:100vh;background:#000;}
+.video-wrap video::-webkit-media-controls{display:none!important;}
