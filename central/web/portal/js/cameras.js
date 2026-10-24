@@ -97,6 +97,7 @@ async function connectCamera(cam){
   const url=whepUrl(cam,path);
   const video=document.getElementById('video-'+cam.id);
   if(!video)return;
+  if(recorders[cam.id])stopCamRecord(cam.id);    // save a recording before its stream goes away
   if(streamPCs[cam.id]){try{streamPCs[cam.id].close();}catch(e){}delete streamPCs[cam.id];}
   const offlineText=document.getElementById('offline-text-'+cam.id);
   if(offlineText){offlineText.textContent='Connecting…';offlineText.classList.add('connecting');}

@@ -33,6 +33,7 @@ async function removeCamera(id){
   if(!confirm('Remove this camera?'))return;
   cameras=cameras.filter(c=>c.id!==id);
   try{await fetch(edgeUrl(`remove_camera`),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id})});}catch(e){}
+  stopCamRecord(id);                              // save a recording first
   if(streamPCs[id]){try{streamPCs[id].close();}catch(e){}delete streamPCs[id];}
   renderCameraList();renderStreamGrid();updateConfigCamSelector();
 }
@@ -47,30 +48,65 @@ async function saveRename(){
 }
 
 // ── RECORDING ──
+// Records the video exactly as it arrives (the camera's WebRTC stream). It used to paint every
+// frame onto a 1920x1080 canvas and record that as MP4: the painting stopped whenever the tab
+// was in the background (frozen, near-empty files) and Chrome's MP4 recorder could crash the
+// tab ("Aw, Snap!"). WebM first (Chrome, Edge, Firefox), MP4 only where WebM isn't available
+// (Safari). Long recordings are saved in 10-minute parts so the browser's memory stays small.
+const REC_PART_MS=10*60*1000;
+const REC_TYPES=['video/webm;codecs=vp9','video/webm;codecs=vp8','video/webm','video/mp4'];
+function recType(){return REC_TYPES.find(t=>MediaRecorder.isTypeSupported(t))||'';}
 function toggleCamRecord(camId){if(recorders[camId])stopCamRecord(camId);else startCamRecord(camId);}
 function startCamRecord(camId){
-  const video=document.getElementById('video-'+camId);if(!video)return;
-  const canvas=document.createElement('canvas');canvas.width=1920;canvas.height=1080;
-  const ctx=canvas.getContext('2d');let active=true;
-  const draw=()=>{if(!active)return;ctx.drawImage(video,0,0,1920,1080);requestAnimationFrame(draw);};
-  const mimes=['video/mp4;codecs=h264,aac','video/mp4','video/webm;codecs=vp8','video/webm',''];
-  const mime=mimes.find(m=>m===''||MediaRecorder.isTypeSupported(m))||'';
-  const mr=new MediaRecorder(canvas.captureStream(30),mime?{mimeType:mime}:{});
-  const chunks=[];
-  mr.ondataavailable=e=>{if(e.data.size>0)chunks.push(e.data);};
-  mr.onstop=()=>{
-    active=false;
-    const blob=new Blob(chunks,{type:mime||'video/webm'});
-    const cam=cameras.find(c=>c.id===camId);
-    const ext=mime.includes('mp4')?'mp4':'webm';
-    const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=`${(cam&&cam.name)||camId}_${Date.now()}.${ext}`;a.click();
-    delete recorders[camId];
-    const btn=document.getElementById('rec-'+camId);if(btn)btn.classList.remove('recording');
-  };
-  mr.start(1000);draw();recorders[camId]={mr,chunks};
+  if(!window.MediaRecorder){alert("This browser can't record video. Use Chrome, Edge or Firefox.");return;}
+  const video=document.getElementById('video-'+camId);
+  const src=video&&video.srcObject;
+  const tracks=src&&src.getVideoTracks?src.getVideoTracks().filter(t=>t.readyState==='live'):[];
+  if(!tracks.length){alert('No video from this camera yet. Wait until it shows the live picture, then record.');return;}
+  const r={camId,part:0,stopping:false};
+  recorders[camId]=r;
+  recordPart(r,new MediaStream(tracks));
   const btn=document.getElementById('rec-'+camId);if(btn)btn.classList.add('recording');
 }
-function stopCamRecord(camId){const r=recorders[camId];if(r&&r.mr&&r.mr.state!=='inactive')r.mr.stop();}
+function recordPart(r,stream){
+  const type=recType();
+  let mr;
+  try{mr=new MediaRecorder(stream,Object.assign({videoBitsPerSecond:4000000},type?{mimeType:type}:{}));}
+  catch(e){finishRecording(r);alert('Recording could not start in this browser ('+e.message+').');return;}
+  const chunks=[];
+  r.mr=mr;r.part++;
+  mr.ondataavailable=e=>{if(e.data&&e.data.size>0)chunks.push(e.data);};
+  mr.onerror=()=>{if(mr.state!=='inactive')mr.stop();};
+  mr.onstop=()=>{
+    clearTimeout(r.timer);
+    saveRecording(r,chunks,mr.mimeType||type);
+    const live=stream.getVideoTracks().some(t=>t.readyState==='live');
+    if(!r.stopping&&live)recordPart(r,stream);           // next 10-minute part
+    else finishRecording(r);
+  };
+  mr.start(1000);
+  r.timer=setTimeout(()=>{if(mr.state!=='inactive')mr.stop();},REC_PART_MS);
+}
+function saveRecording(r,chunks,type){
+  if(!chunks.length)return;
+  const blob=new Blob(chunks,{type:type||'video/webm'});
+  const cam=cameras.find(c=>c.id===r.camId);
+  const ext=(type||'').indexOf('mp4')>=0?'mp4':'webm';
+  const a=document.createElement('a');a.href=URL.createObjectURL(blob);
+  a.download=`${(cam&&cam.name)||r.camId}_${Date.now()}${r.part>1?'_part'+r.part:''}.${ext}`;a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href),60000);
+}
+function finishRecording(r){
+  if(recorders[r.camId]===r)delete recorders[r.camId];
+  const btn=document.getElementById('rec-'+r.camId);if(btn)btn.classList.remove('recording');
+}
+// Stop and save. Also called when the camera's stream is about to be replaced (Live/AI
+// switch, reconnect, sign-out), so a recording always ends with a playable file.
+function stopCamRecord(camId){
+  const r=recorders[camId];if(!r)return;
+  r.stopping=true;
+  if(r.mr&&r.mr.state!=='inactive')r.mr.stop();else finishRecording(r);
+}
 
 // ── SNAPSHOT ──
 

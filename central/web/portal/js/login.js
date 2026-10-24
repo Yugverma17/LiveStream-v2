@@ -30,6 +30,7 @@ window.addEventListener('load',()=>portalSession().then(s=>{if(s)enterApp(s);}))
 function logout(expired){
   if(!expired)portalLogout();
   [countInterval,sessionInterval,gimbalStatusInterval,detectionsInterval,followStatusInterval].forEach(i=>{if(i)clearInterval(i);});
+  Object.keys(recorders).forEach(stopCamRecord);   // save any recording first
   Object.values(streamPCs).forEach(pc=>{try{pc.close();}catch(e){}});
   document.getElementById('login-screen').style.display='flex';
   document.getElementById('main-app').style.display='none';

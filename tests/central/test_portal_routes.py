@@ -269,3 +269,12 @@ def test_portal_js_runs_on_old_android_browsers(central):
                          if not line.lstrip().startswith("//"))
         assert "?." not in code and "??" not in code, s
         assert not re.search(r"\.(flat|flatMap|replaceAll|at)\(", code), s
+
+
+def test_recording_uses_the_received_stream_not_a_canvas(central):
+    """Recording a canvas copy froze in background tabs and its MP4 path crashed Chrome tabs
+    ("Aw, Snap!"): record the camera's own stream, WebM first, in parts."""
+    js = central.http.get("/portal/js/manager.js").text
+    rec = js[js.index("// ── RECORDING ──"):js.index("// ── SNAPSHOT ──")]
+    assert "captureStream" not in rec and "requestAnimationFrame" not in rec
+    assert "srcObject" in rec and rec.index("video/webm") < rec.index("video/mp4") and "REC_PART_MS" in rec
