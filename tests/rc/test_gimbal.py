@@ -177,7 +177,7 @@ def test_view_switch_sends_the_image_type():
     g = Gimbal(sock=sock, link_binder=None)
     g.set_image_type("thermal")
     g.set_image_type("nonsense")
-    assert [p for p, _ in sock.sent] == [(siyi.SET_IMAGE_TYPE, bytes([8]))]
+    assert [p for p, _ in sock.sent] == [(siyi.SET_IMAGE_TYPE, bytes([7]))]      # ZT6 thermal main
 
 
 def test_camera_chosen_in_the_portal_wins_over_detection():
@@ -192,3 +192,17 @@ def test_camera_chosen_in_the_portal_wins_over_detection():
     assert g.model[0] == "ZR10" and g.zoom_max == 30.0
     g.choose_model("nonsense")
     assert g.model[0] == "ZR10"
+
+
+def test_commands_a_camera_may_not_acknowledge_never_count_as_silence():
+    g = Gimbal(sock=FakeSocket(), link_binder=lambda sock: (sock, "x"))
+    for _ in range(5):
+        g.send_focus(10, 10)          # a ZT6 has no autofocus: never answers
+        g.send_zoom(1)
+        g.send_absolute_zoom(3)
+        g.set_image_type("thermal")
+    assert g.reachable and not g.on_link and g.silent == 0
+
+
+def test_zt6_views_are_the_normal_and_thermal_camera_types():
+    assert siyi.IMAGE_TYPES == {"thermal": 7, "wide": 3, "split": 0}

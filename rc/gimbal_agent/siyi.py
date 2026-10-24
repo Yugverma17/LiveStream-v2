@@ -45,10 +45,12 @@ MODELS = {
 }
 MODELS_BY_NAME = {m[0]: m for m in MODELS.values()}   # for the camera chosen in the portal
 THERMAL_SIZE = (640, 512)           # ZT6/ZT30 thermal sensor: point coordinates are in these pixels
-# 0x11 image types a portal may ask for (main picture / small picture), for ZT6/ZT30
-IMAGE_TYPES = {"split": 1,           # main: wide angle + thermal side by side, sub: zoom
-               "wide": 5,            # main: wide angle, sub: thermal
-               "thermal": 8}         # main: thermal, sub: wide angle
+# 0x11 image types a portal may ask for. The ZT6 has a normal camera (SIYI calls it "zoom")
+# and a thermal one, no separate wide-angle camera: the types naming "wide angle" (1, 5, 8)
+# do nothing on it (seen on the real ZT6). These are ArduPilot's ZT6 lenses, valid on ZT30 too.
+IMAGE_TYPES = {"thermal": 7,         # main: thermal, small: normal
+               "wide": 3,            # main: normal camera, small: thermal ("Normal" in the portal)
+               "split": 0}           # main: normal + thermal picture-in-picture ("Both")
 
 
 def _make_crc_table(poly=0x1021):

@@ -8,7 +8,7 @@ from ..deps import DEFAULT_CAM, cam_of, error, json_body
 from ..store import DEFAULT_CLASSES
 
 # what the portal may pick for a drone's camera ("auto": use what the camera reports)
-CAMERA_MODELS = ("auto", "ZR10", "ZR30", "ZT6", "ZT30", "A8 mini", "A2 mini")
+CAMERA_MODELS = ("auto", "ZR10", "ZT6")
 
 
 def build(store):

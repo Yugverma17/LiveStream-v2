@@ -126,8 +126,10 @@ class Gimbal:
         except OSError as e:
             log.warning("Gimbal send error: %s", e)
 
-    def _query(self, cmd_id, payload=b"", timeout=0.3):
-        """Send and wait for the reply with the same command id; None on timeout."""
+    def _query(self, cmd_id, payload=b"", timeout=0.3, readout=True):
+        """Send and wait for the reply with the same command id; None on timeout.
+        readout=False: a command that may simply not be acknowledged (focus on a camera
+        without autofocus, zoom/view acks): its silence says nothing about the camera."""
         self.sock.settimeout(timeout)
         try:
             self.sock.sendto(self._packet(cmd_id, payload), self.addr)
@@ -145,7 +147,8 @@ class Gimbal:
             pass
         finally:
             self.sock.settimeout(0.05)
-        self._answered(False)
+        if readout:
+            self._answered(False)
         return None
 
     # ---------------------------------------------------------------- readouts
@@ -207,8 +210,10 @@ class Gimbal:
     def set_image_type(self, name):
         """Main picture: "thermal", "wide" or "split" (ZT6/ZT30)."""
         if name in siyi.IMAGE_TYPES:
-            self._send(siyi.SET_IMAGE_TYPE, siyi.image_type_payload(siyi.IMAGE_TYPES[name]))
-            log.info("[GIMBAL] main picture -> %s", name)
+            ack = self._query(siyi.SET_IMAGE_TYPE, siyi.image_type_payload(siyi.IMAGE_TYPES[name]), timeout=0.3,
+                              readout=False)
+            log.info("[GIMBAL] main picture -> %s (type %s): %s", name, siyi.IMAGE_TYPES[name],
+                     f"camera answered {ack.hex()}" if ack is not None else "NO ANSWER")
 
     # ---------------------------------------------------------------- commands
     def send_speed(self, yaw_speed, pitch_speed):
@@ -219,7 +224,7 @@ class Gimbal:
         if direction == 0:
             self._send(siyi.MANUAL_ZOOM, siyi.manual_zoom_payload(0))
             return
-        ack = siyi.decode_zoom_ack(self._query(siyi.MANUAL_ZOOM, siyi.manual_zoom_payload(direction), timeout=0.08))
+        ack = siyi.decode_zoom_ack(self._query(siyi.MANUAL_ZOOM, siyi.manual_zoom_payload(direction), timeout=0.08, readout=False))
         if ack is None:
             log.info("[ZOOM] cmd=%+d NO ACK from gimbal (not reaching it, or firmware doesn't ack 0x05)", direction)
         else:
@@ -229,7 +234,7 @@ class Gimbal:
         self._send(siyi.CENTER, siyi.center_payload())
 
     def send_focus(self, touch_x, touch_y):
-        resp = self._query(siyi.AUTO_FOCUS, siyi.focus_payload(touch_x, touch_y), timeout=0.3)
+        resp = self._query(siyi.AUTO_FOCUS, siyi.focus_payload(touch_x, touch_y), timeout=0.3, readout=False)
         if resp:
             ok = resp[0] == 1
             log.info("[FOCUS] touch=(%s,%s) ACK sta=%s (%s)", touch_x, touch_y, resp[0],
@@ -242,7 +247,9 @@ class Gimbal:
 
     def send_absolute_zoom(self, level):
         # never above what this camera can do: a ZT6 (6x digital) ignores a request for 10x
-        self._send(siyi.ABSOLUTE_ZOOM, siyi.absolute_zoom_payload(min(float(level), self.zoom_max)))
+        level = min(float(level), self.zoom_max)
+        ack = self._query(siyi.ABSOLUTE_ZOOM, siyi.absolute_zoom_payload(level), timeout=0.15, readout=False)
+        log.info("[ZOOM] slider %.1fx: %s", level, f"camera answered {ack.hex()}" if ack is not None else "NO ANSWER")
 
     def stop(self):
         """Stop moving and stop zooming."""

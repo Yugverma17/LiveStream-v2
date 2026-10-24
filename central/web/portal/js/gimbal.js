@@ -235,9 +235,11 @@ async function fetchGimbalPresets(){
 // The camera on each drone is picked under "Camera on this drone" (saved with that drone's
 // settings, and passed to its MK15), or left on Auto to use what the camera reports. The
 // controls follow it: zoom range (ZT6 6x digital, ZR10 30x) and the thermal tools.
-const CAMERA_MODELS={'ZR10':{zoom_max:30,thermal:false},'ZR30':{zoom_max:30,thermal:false},
-  'ZT30':{zoom_max:30,thermal:true},'ZT6':{zoom_max:6,thermal:true},
-  'A8 mini':{zoom_max:6,thermal:false},'A2 mini':{zoom_max:6,thermal:false}};
+// The two cameras Agrocast flies. ZR10: 30x zoom, autofocus. ZT6: thermal + a normal camera,
+// views Thermal / Main / Both, 6x digital zoom that works in Main view only, no autofocus.
+const CAMERA_MODELS={'ZR10':{zoom_max:30,thermal:false,autofocus:true},
+  'ZT6':{zoom_max:6,thermal:true,autofocus:false}};
+let camView={};          // camera id -> last view chosen here (thermal / wide=Main / split=Both)
 let camInfo={};          // camera id -> {model, zoom_max, thermal} actually in use
 let camReported={};      // camera id -> last readout from its MK15
 let tempMode=false;      // tap on the video measures temperature instead of focusing
@@ -248,7 +250,8 @@ function showCameraInfo(camId,st){
   const rep=camReported[camId]||{};
   const chosen=chosenModel(camId);
   if(chosen!=='auto'&&CAMERA_MODELS[chosen])camInfo[camId]=Object.assign({model:chosen},CAMERA_MODELS[chosen]);
-  else if(rep.model!==undefined||rep.zoom_max!==undefined)camInfo[camId]={model:rep.model,zoom_max:rep.zoom_max,thermal:!!rep.thermal};
+  else if(rep.model!==undefined||rep.zoom_max!==undefined)camInfo[camId]={model:rep.model,zoom_max:rep.zoom_max,thermal:!!rep.thermal,
+    autofocus:CAMERA_MODELS[rep.model]?CAMERA_MODELS[rep.model].autofocus:true};
   else delete camInfo[camId];
   const info=camInfo[camId];
   const msel=document.getElementById('gimbal-model-selector');
@@ -267,6 +270,13 @@ function showCameraInfo(camId,st){
   const sec=document.getElementById('thermal-section');
   if(sec)sec.style.display=thermal?'block':'none';
   if(!thermal&&tempMode)toggleTempMode();
+  // no autofocus (ZT6): no focus button, and a tap measures temperature instead
+  const af=!info||info.autofocus!==false;
+  const afBtn=document.getElementById('gimbal-autofocus-btn');
+  if(afBtn)afBtn.style.display=af?'':'none';
+  if(!af&&thermal&&!tempMode)toggleTempMode();
+  if(!af&&!thermal)document.getElementById('tap-hint').textContent='';
+  showViewState(camId);
   const scene=document.getElementById('thermal-scene');
   if(scene)scene.textContent=(thermal&&rep.scene_max!=null&&rep.scene_min!=null)
     ?`Hottest ${Number(rep.scene_max).toFixed(1)} °C · Coldest ${Number(rep.scene_min).toFixed(1)} °C`:'';
@@ -287,8 +297,21 @@ function toggleTempMode(){
   document.getElementById('temp-mode-track').classList.toggle('on',tempMode);
   document.getElementById('tap-hint').textContent=tempMode?'Tap the video to read the temperature there':'Tap the video to focus on that point';
 }
+// The active view button lit; on a ZT6 the zoom controls only work in Main view
+function showViewState(camId){
+  const view=camView[camId]||'';
+  document.querySelectorAll('#thermal-views [data-view]').forEach(b=>b.classList.toggle('pressed',b.dataset.view===view));
+  const info=camInfo[camId];
+  const zoomBlocked=!!(info&&info.model==='ZT6'&&view&&view!=='wide');
+  ['gimbal-zoom-slider'].forEach(id=>{const el=document.getElementById(id);if(el)el.disabled=zoomBlocked;});
+  document.querySelectorAll('.gimbal-zoom .gimbal-zoom-btn').forEach(b=>{b.disabled=zoomBlocked;b.style.opacity=zoomBlocked?'0.4':'';});
+  const note=document.getElementById('zoom-view-note');
+  if(note)note.style.display=zoomBlocked?'block':'none';
+}
 async function setThermalView(name){
   if(!currentIP||!currentKey||!selectedCamId){alert('Select a camera first.');return;}
+  camView[selectedCamId]=name;
+  showViewState(selectedCamId);
   try{
     await fetch(edgeUrl(`gimbal_set_image_type`),{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({camera_id:selectedCamId,image_type:name})});
