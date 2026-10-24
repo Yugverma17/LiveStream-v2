@@ -8,6 +8,9 @@ function updateConfigCamSelector(){
     selectedCamId=cameras.length?cameras[0].id:'';
   }
   sel.value=selectedCamId;
+  // the Gimbal tab's own picker: same cameras, same selection
+  const gsel=document.getElementById('gimbal-cam-selector');
+  if(gsel){gsel.innerHTML=sel.innerHTML;gsel.value=selectedCamId;}
   loadConfigForCamera(selectedCamId);
   fetchGimbalPresets();
 
@@ -28,8 +31,16 @@ function updateConfigCamSelector(){
   }
 }
 
+// Gimbal tab picker: choose the drone there, and everything else follows it too
+function onGimbalCamChange(){
+  document.getElementById('config-cam-selector').value=document.getElementById('gimbal-cam-selector').value;
+  onConfigCamChange();
+}
+
 function onConfigCamChange(){
   selectedCamId=document.getElementById('config-cam-selector').value;
+  const gsel=document.getElementById('gimbal-cam-selector');
+  if(gsel)gsel.value=selectedCamId;
   loadConfigForCamera(selectedCamId);
   fetchGimbalPresets();
   fetchGimbalStatus();

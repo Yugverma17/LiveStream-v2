@@ -224,6 +224,11 @@
       <!-- GIMBAL CONTROL -->
       <div class="sidebar-section">
         <div class="section-hd">Gimbal Control</div>
+        <!-- which drone the buttons below move (the same choice as Detect > Configure Camera) -->
+        <div style="font-size:10px;font-weight:700;color:var(--muted);letter-spacing:.5px;text-transform:uppercase;margin-bottom:6px;">Controlling</div>
+        <select class="cam-selector" id="gimbal-cam-selector" onchange="onGimbalCamChange()" style="margin-bottom:12px;">
+          <option value="">No cameras added yet</option>
+        </select>
         <div class="gimbal-pad">
           <button class="gimbal-btn gp-up" title="Tilt up"
             onpointerdown="gimbalPress('up',this)" onpointerup="gimbalRelease('up',this)" onpointerleave="gimbalRelease('up',this)" onpointercancel="gimbalRelease('up',this)">
