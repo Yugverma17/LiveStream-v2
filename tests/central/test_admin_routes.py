@@ -127,3 +127,21 @@ def test_install_script_has_central_url_filled_in(central):
     s = central.http.get("/api/agent/install.sh").text
     assert 'CENTRAL="https://central.test"' in s and "__CENTRAL_URL__" not in s and "\r\n" not in s
     assert "try_update" in central.http.get("/api/agent/start-agent.sh").text
+
+
+def test_camera_count_follows_the_cameras_really_added(central):
+    ids = central.setup_client(plan="ai", instance_type="g4dn.xlarge")      # made with 1 camera
+    count = lambda: next(c for c in central.http.get("/admin/api/overview").json()["clients"]
+                         if c["id"] == "acme")["camera_count"]
+    assert count() == 1
+    central.post("/admin/api/clients/acme/cameras", {"camera_id": "cam_drone2", "name": "Drone 2",
+                                                     "stream": "drone2", "server_id": ids["server_id"]})
+    assert count() == 2 and central.registry.client("acme")["cameras"] == 2   # sizing sees it too
+    central.post("/admin/api/clients/acme/cameras", {"camera_id": "cam_drone2", "name": "Renamed",
+                                                     "stream": "drone2", "server_id": ids["server_id"]})
+    assert count() == 2                                                     # same camera again: no change
+    # a record from before this fix (number left at 1 with 2 cameras) still shows 2
+    with central.registry._tx() as db:
+        db.execute("UPDATE clients SET cameras=1 WHERE id='acme'")
+    page = central.http.get("/admin/api/clients/acme").json()["client"]
+    assert page["camera_count"] == 2 and len(page["cameras"]) == 2

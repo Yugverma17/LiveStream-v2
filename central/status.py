@@ -94,15 +94,19 @@ class StatusService:
         clients = []
         for c in self.registry.clients():
             mine = [s for s in servers if s["client_id"] == c["id"]]
+            cams = self.registry.cameras(c["id"])
+            # the plan's number, or the cameras it really has if that's more (records made
+            # before add_camera kept the two in step)
+            count = max(c["cameras"], len(cams))
             clients.append({
                 **c,
-                "camera_count": c["cameras"],                 # the plan's number; "cameras" is the list
+                "camera_count": count,                        # "cameras" is the list
                 "has_portal_password": bool(c["has_portal_password"]),
-                "recommended": sizing.recommend(c["plan"], c["cameras"]),
+                "recommended": sizing.recommend(c["plan"], count),
                 "servers": [{"id": s["id"], "instance_id": s["instance_id"], "role": s["role"],
                              "deployed_version": s["deployed_version"], "deployed_at": s["deployed_at"],
                              **views[s["id"]], "edge": edge.get(s["id"])} for s in mine],
-                "cameras": self.registry.cameras(c["id"]),
+                "cameras": cams,
                 "devices": self.registry.devices(c["id"]),
             })
         aws_ok = not any(v["stale"] for v in views.values())

@@ -217,6 +217,10 @@ class Registry:
         with self._tx() as db:
             db.execute("INSERT OR REPLACE INTO cameras VALUES (?,?,?,?,?)",
                        (client_id, camera_id, (name or camera_id).strip()[:80], stream, server_id))
+            # the client's camera number (shown in the control room, used for sizing) never
+            # stays below the cameras it really has
+            db.execute("UPDATE clients SET cameras = MAX(cameras, (SELECT COUNT(*) FROM cameras WHERE client_id=?)) "
+                       "WHERE id=?", (client_id, client_id))
         return self.camera(client_id, camera_id)
 
     def camera(self, client_id, camera_id):
