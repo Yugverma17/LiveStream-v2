@@ -82,6 +82,8 @@ class Gimbal:
         self.on_link = False                # traffic tied to the drone link (see bind_to_drone_link)
         self.detected = None                # (name, zoom_max, thermal) once the camera says what it is
         self.chosen = None                  # the same, for the camera picked in the portal (None = auto)
+        self.known_zoom = None              # zoom the camera itself confirmed in a command reply
+        self._bad_zoom_seen = None
 
     @property
     def reachable(self):
@@ -221,10 +223,15 @@ class Gimbal:
 
     def send_zoom(self, direction):
         direction = siyi.clamp(int(direction), -1, 1)
+        # the reply carries the zoom at that moment: after "stop" that is where the zoom ended up
+        ack = siyi.decode_zoom_ack(self._query(siyi.MANUAL_ZOOM, siyi.manual_zoom_payload(direction), timeout=0.08,
+                                               readout=False))
+        if ack is not None:
+            self.known_zoom = ack
         if direction == 0:
-            self._send(siyi.MANUAL_ZOOM, siyi.manual_zoom_payload(0))
+            if ack is not None:
+                log.info("[ZOOM] stopped at %.1fx", ack)
             return
-        ack = siyi.decode_zoom_ack(self._query(siyi.MANUAL_ZOOM, siyi.manual_zoom_payload(direction), timeout=0.08, readout=False))
         if ack is None:
             log.info("[ZOOM] cmd=%+d NO ACK from gimbal (not reaching it, or firmware doesn't ack 0x05)", direction)
         else:
@@ -249,7 +256,26 @@ class Gimbal:
         # never above what this camera can do: a ZT6 (6x digital) ignores a request for 10x
         level = min(float(level), self.zoom_max)
         ack = self._query(siyi.ABSOLUTE_ZOOM, siyi.absolute_zoom_payload(level), timeout=0.15, readout=False)
+        if ack is not None:
+            self.known_zoom = level
         log.info("[ZOOM] slider %.1fx: %s", level, f"camera answered {ack.hex()}" if ack is not None else "NO ANSWER")
+
+    def read_zoom(self):
+        """The current zoom for the readout. A ZT6 answers the "current zoom" request (0x18)
+        with numbers far above its 6x (15.4x while really at 3.5x), so a value above the
+        camera's maximum is ignored (its raw bytes logged once) and the zoom the camera
+        confirmed in its last zoom reply is used instead."""
+        raw = self._query(siyi.CURRENT_ZOOM)
+        z = siyi.decode_zoom(raw)
+        if z is not None and 1.0 <= z <= self.zoom_max + 0.05:
+            self.known_zoom = z
+            return z
+        if z is not None and raw != self._bad_zoom_seen:
+            self._bad_zoom_seen = raw
+            log.info("[ZOOM] camera's current-zoom reading %.1fx (raw %s) is outside 1-%.0fx: ignored, showing %s",
+                     z, raw.hex(), self.zoom_max,
+                     f"{self.known_zoom:.1f}x from its last zoom reply" if self.known_zoom else "nothing yet")
+        return self.known_zoom
 
     def stop(self):
         """Stop moving and stop zooming."""

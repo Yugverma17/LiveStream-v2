@@ -171,8 +171,9 @@ async function fetchGimbalStatus(){
     if(!r.ok)return;
     const st=await r.json();
     showCameraInfo(selectedCamId,st);
-    if(st.zoom!=null&&!gimbalZoomUserActive){
-      const z=Math.min(parseFloat(st.zoom),zoomMax());
+    // a reading above the camera's maximum is not real (a ZT6 has reported 15.4x at 3.5x): skip it
+    if(st.zoom!=null&&!gimbalZoomUserActive&&parseFloat(st.zoom)<=zoomMax()+0.05){
+      const z=parseFloat(st.zoom);
       document.getElementById('gimbal-zoom-slider').value=z;
       document.getElementById('gimbal-zoom-readout').textContent=z.toFixed(1)+'x';
     }

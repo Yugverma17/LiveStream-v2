@@ -206,3 +206,28 @@ def test_commands_a_camera_may_not_acknowledge_never_count_as_silence():
 
 def test_zt6_views_are_the_normal_and_thermal_camera_types():
     assert siyi.IMAGE_TYPES == {"thermal": 7, "wide": 3, "split": 0}
+
+
+# ---------------------------------------------------------------- ZT6 zoom readout (seen on the real camera)
+def test_impossible_zoom_reading_is_ignored_and_the_confirmed_zoom_shown():
+    sock = FakeSocket([reply(siyi.ABSOLUTE_ZOOM, bytes([3, 5])),          # slider 3.5x accepted
+                       reply(siyi.CURRENT_ZOOM, bytes([15, 4]))])          # then "15.4x" on a 6x camera
+    g = Gimbal(sock=sock, link_binder=None)
+    g.chosen = siyi.MODELS_BY_NAME["ZT6"]
+    g.send_absolute_zoom(3.5)
+    assert g.known_zoom == 3.5
+    assert g.read_zoom() == 3.5                                            # not 15.4, not 6
+    sock.replies.append(reply(siyi.CURRENT_ZOOM, bytes([4, 0])))          # a sane reading is used
+    assert g.read_zoom() == 4.0 and g.known_zoom == 4.0
+
+
+def test_zoom_buttons_keep_the_zoom_the_camera_reports_when_stopping():
+    sock = FakeSocket([reply(siyi.MANUAL_ZOOM, siyi.u16(10)),             # zoom in starts at 1.0x
+                       reply(siyi.MANUAL_ZOOM, siyi.u16(27))])            # stop: ended at 2.7x
+    g = Gimbal(sock=sock, link_binder=None)
+    g.chosen = siyi.MODELS_BY_NAME["ZT6"]
+    g.send_zoom(1)
+    g.send_zoom(0)
+    assert g.known_zoom == 2.7
+    assert g.read_zoom() == 2.7                                            # camera silent on 0x18: last known
+    assert g.reachable                                                     # zoom replies never count as silence

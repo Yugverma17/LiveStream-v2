@@ -113,7 +113,8 @@ class Bridge:
 
     def _readout(self, api):
         att = self.gimbal.query_attitude()
-        zoom = self.gimbal.query_zoom()
+        # read_zoom: guarded against a camera's impossible readings (ZT6); query_zoom: plain
+        zoom = self.gimbal.read_zoom() if hasattr(self.gimbal, "read_zoom") else self.gimbal.query_zoom()
         model = self.gimbal.query_model()               # asked once, then remembered
         extra = {}
         if model:
