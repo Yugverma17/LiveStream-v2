@@ -80,7 +80,8 @@ class Gimbal:
         self.ever_answered = False
         self.link_tried_at = None
         self.on_link = False                # traffic tied to the drone link (see bind_to_drone_link)
-        self.model = None                   # (name, zoom_max, thermal) once the camera says what it is
+        self.detected = None                # (name, zoom_max, thermal) once the camera says what it is
+        self.chosen = None                  # the same, for the camera picked in the portal (None = auto)
 
     @property
     def reachable(self):
@@ -96,7 +97,7 @@ class Gimbal:
         self.silent += 1
         if self.silent == SILENT_BEFORE_LINK:
             log.warning("[GIMBAL] camera not answering at %s:%s", *self.addr)
-            self.model = None               # it may come back as another camera (swapped on the drone)
+            self.detected = None            # it may come back as another camera (swapped on the drone)
         now = self.clock()
         if (self.silent >= SILENT_BEFORE_LINK and not self.on_link and self.link_binder
                 and (self.link_tried_at is None or now - self.link_tried_at >= LINK_RETRY_S)):
@@ -155,14 +156,26 @@ class Gimbal:
         return siyi.decode_zoom(self._query(siyi.CURRENT_ZOOM))
 
     def query_model(self):
-        """(name, zoom_max, thermal), asked once and remembered (None until the camera answers)."""
-        if self.model is None:
+        """The camera in use: the one picked in the portal, else what the camera says it is
+        (asked once and remembered; None until it answers)."""
+        if self.detected is None:
             m = siyi.decode_model(self._query(siyi.HARDWARE_ID))
             if m:
-                self.model = m
-                log.info("[GIMBAL] camera model %s (zoom up to %sx%s)", m[0] or "unknown", m[1],
+                self.detected = m
+                log.info("[GIMBAL] camera says it is %s (zoom up to %sx%s)", m[0] or "an unknown model", m[1],
                          ", thermal" if m[2] else "")
         return self.model
+
+    @property
+    def model(self):
+        return self.chosen or self.detected
+
+    def choose_model(self, name):
+        """The camera picked in the portal for this drone ("auto"/None: use what it reports)."""
+        chosen = siyi.MODELS_BY_NAME.get(name) if name and name != "auto" else None
+        if chosen != self.chosen:
+            self.chosen = chosen
+            log.info("[GIMBAL] camera chosen in the portal: %s", chosen[0] if chosen else "auto")
 
     @property
     def zoom_max(self):
@@ -179,7 +192,11 @@ class Gimbal:
         w, h = siyi.THERMAL_SIZE
         x = round(siyi.clamp(float(nx), 0.0, 1.0) * (w - 1))
         y = round(siyi.clamp(float(ny), 0.0, 1.0) * (h - 1))
-        r = siyi.decode_temp_point(self._query(siyi.TEMP_AT_POINT, siyi.temp_point_payload(x, y, 1), timeout=0.6))
+        r = None
+        for _ in range(2):                  # the camera can take a moment: wait longer, ask once more
+            r = siyi.decode_temp_point(self._query(siyi.TEMP_AT_POINT, siyi.temp_point_payload(x, y, 1), timeout=1.2))
+            if r:
+                break
         log.info("[THERMAL] point (%s,%s): %s", x, y, f"{r['temp']:.1f} C" if r else "no answer")
         return r
 

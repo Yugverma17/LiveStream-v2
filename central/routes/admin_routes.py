@@ -192,6 +192,12 @@ def build(registry, fleet, secrets, status, releases, edge_releases, ops, signer
         registry.log(user, "pairing_code", dev["client_id"], f"MK15 #{device_id} {dev['camera_id']}")
         return out
 
+    @r.get("/devices/{device_id}/log")
+    def device_log(device_id: int, user=Depends(admin)):
+        """What this remote reported about itself, newest last."""
+        device_or_404(device_id)
+        return {"lines": registry.device_log(device_id)}
+
     @r.post("/devices/{device_id}/revoke")
     def revoke_device(device_id: int, user=Depends(admin)):
         dev = registry.device(device_id)

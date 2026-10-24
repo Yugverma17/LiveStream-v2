@@ -22,7 +22,7 @@ import time
 
 import requests
 
-from . import config
+from . import config, remote_log
 from .bridge import POLL_INTERVAL, Bridge
 from .discovery import Discovery
 from .link import ServerLink
@@ -156,6 +156,7 @@ def run(state_dir, should_stop, gimbal=None, http=None, clock=time.time, sleep=t
     if gimbal is None:
         from .gimbal import Gimbal
         gimbal = Gimbal()
+    shipper = remote_log.attach(cfg, http)            # this remote's log, readable in the control room
     updater = UpdateWatcher(cfg.central_url, client=cfg.client, **({"http": http} if http else {}))
     updater.start()
     link = ServerLink(Discovery(cfg, **({"http": http} if http else {})), cfg.camera_id)
@@ -188,6 +189,7 @@ def run(state_dir, should_stop, gimbal=None, http=None, clock=time.time, sleep=t
             sleep(POLL_INTERVAL)
     finally:
         gimbal.stop()
+        remote_log.detach(shipper)
     if updater.update_available.is_set():
         write_status(state_dir, "updating", "Updating the remote software...", camera=name)
         return "update"

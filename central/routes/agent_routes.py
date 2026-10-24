@@ -6,10 +6,13 @@ install command, and its server and key come from discovery).
 
 import os
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import FileResponse, PlainTextResponse
 
-from ..deps import error
+from .. import security
+from ..deps import error, json_object
+
+MAX_LOG_LINES = 200
 
 NO_CACHE = {"Cache-Control": "no-store"}
 
@@ -47,6 +50,20 @@ def build(releases, termux_dir, public_url, registry):
             error(404, "no agent version published yet")
         return FileResponse(releases.package_path(rel["version"]), media_type="application/gzip",
                             headers=NO_CACHE)
+
+    @r.post("/log")
+    def device_log(request: Request, data=Depends(json_object)):
+        """A remote's own log lines (camera answers, zoom, temperature...), for the control room.
+        Only with that remote's token, for its own client and camera."""
+        token = request.headers.get("X-Device-Token", "")
+        dev = registry.device_by_token(security.token_hash(token)) if token else None
+        if not dev or (dev["client_id"], dev["camera_id"]) != (data.get("client"), data.get("camera")):
+            error(403, "device not authorised")
+        lines = data.get("lines")
+        if not isinstance(lines, list) or len(lines) > MAX_LOG_LINES or not all(isinstance(x, str) for x in lines):
+            error(400, f"lines: a list of up to {MAX_LOG_LINES} strings")
+        registry.add_device_log(dev["id"], lines)
+        return {"status": "ok"}
 
     @r.get("/start-agent.sh", response_class=PlainTextResponse)
     def start_agent():

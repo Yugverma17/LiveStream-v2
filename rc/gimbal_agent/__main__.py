@@ -4,7 +4,7 @@ import logging
 import signal
 import sys
 
-from . import config
+from . import config, remote_log
 from .bridge import Bridge
 from .discovery import Discovery
 from .gimbal import Gimbal
@@ -26,7 +26,11 @@ def main():
     log.info("Gimbal agent %s for %s (%s mode)", installed_version(), cfg.camera_id,
              "static" if cfg.static else "discovery")
     bridge = Bridge(Gimbal(), ServerLink(Discovery(cfg), cfg.camera_id))
-    bridge.run(lambda: stop["flag"] or updater.update_available.is_set())
+    shipper = remote_log.attach(cfg)
+    try:
+        bridge.run(lambda: stop["flag"] or updater.update_available.is_set())
+    finally:
+        remote_log.detach(shipper)
 
     if updater.update_available.is_set():
         log.info("[UPDATE] gimbal stopped - exiting so start-agent.sh can apply the update")

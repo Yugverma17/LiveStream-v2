@@ -7,6 +7,9 @@ from ...yolo_models import ALLOWED_MODELS, is_allowed
 from ..deps import DEFAULT_CAM, cam_of, error, json_body
 from ..store import DEFAULT_CLASSES
 
+# what the portal may pick for a drone's camera ("auto": use what the camera reports)
+CAMERA_MODELS = ("auto", "ZR10", "ZR30", "ZT6", "ZT30", "A8 mini", "A2 mini")
+
 
 def build(store):
     r = APIRouter()
@@ -48,6 +51,10 @@ def build(store):
             changes["follow_speed"] = max(2.0, min(60.0, float(data["follow_speed"])))
         if "follow_enabled" in data:     # hard on/off, also enforced in the worker
             changes["follow_enabled"] = bool(data["follow_enabled"])
+        if "camera_model" in data:       # the camera on this drone, picked in the portal
+            if data["camera_model"] not in CAMERA_MODELS:
+                error(400, f"camera_model must be one of {', '.join(CAMERA_MODELS)}")
+            changes["camera_model"] = data["camera_model"]
         cfg = store.update_config(cam_of(data), changes)
         return {"status": "ok", "config": cfg}
 

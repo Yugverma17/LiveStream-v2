@@ -47,6 +47,8 @@ class Bridge:
 
     # ------------------------------------------------------------------------------
     def _one_shots(self, cmd, api):
+        if hasattr(self.gimbal, "choose_model"):
+            self.gimbal.choose_model(cmd.get("camera_model"))   # picked in the portal for this drone
         if cmd.get("center"):
             self.gimbal.send_center()
         focus = cmd.get("focus")
@@ -115,7 +117,9 @@ class Bridge:
         model = self.gimbal.query_model()               # asked once, then remembered
         extra = {}
         if model:
-            extra = {"model": model[0], "zoom_max": model[1], "thermal": model[2]}
+            detected = getattr(self.gimbal, "detected", None)
+            extra = {"model": model[0], "zoom_max": model[1], "thermal": model[2],
+                     "detected_model": detected[0] if detected else None}
             self.readouts += 1
             if model[2] and self.readouts % SCENE_TEMP_EVERY == 0:
                 scene = self.gimbal.query_scene_temps()

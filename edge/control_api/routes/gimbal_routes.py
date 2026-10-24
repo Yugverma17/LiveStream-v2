@@ -148,7 +148,8 @@ def build(store, live):
         data = data or {}
         entry = {"ts": time.time()}
         # angle and zoom; what the camera is; on thermal cameras the picture's hottest/coldest
-        for k in ("yaw", "pitch", "zoom", "model", "zoom_max", "thermal", "scene_max", "scene_min"):
+        for k in ("yaw", "pitch", "zoom", "model", "zoom_max", "thermal", "scene_max", "scene_min",
+                  "detected_model"):
             if k in data:
                 entry[k] = data[k]
         cam = cam_of(data)
@@ -175,6 +176,8 @@ def build(store, live):
             # this server's clock: the "ts" values above are on it, so the remote judges how old a
             # command is against this, not its own clock (which may be off on an MK15)
             cmd["now"] = time.time()
+        # the camera picked in the portal for this drone ("auto" or absent: the remote detects it)
+        cmd["camera_model"] = (store.config(camera_id) or {}).get("camera_model")
         return cmd
 
     return r

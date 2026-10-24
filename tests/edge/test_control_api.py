@@ -310,3 +310,12 @@ def test_view_switch_and_camera_readout(client):
                                           "thermal": True, "scene_max": 52.3, "scene_min": 18.1})
     st = get(client, "get_gimbal_status", camera_id="cam_drone").json()
     assert (st["model"], st["zoom_max"], st["thermal"], st["scene_max"]) == ("ZT6", 6.0, True, 52.3)
+
+
+def test_camera_choice_is_saved_and_sent_to_the_remote(client):
+    post(client, "add_camera", {"name": "D", "stream": "drone"})
+    assert post(client, "set_config", {"camera_id": "cam_drone", "camera_model": "nope"}).status_code == 400
+    assert get(client, "get_gimbal_cmd", camera_id="cam_drone").json()["camera_model"] is None    # auto
+    post(client, "set_config", {"camera_id": "cam_drone", "camera_model": "ZT6"})
+    assert get(client, "get_config", camera_id="cam_drone").json()["camera_model"] == "ZT6"
+    assert get(client, "get_gimbal_cmd", camera_id="cam_drone").json()["camera_model"] == "ZT6"

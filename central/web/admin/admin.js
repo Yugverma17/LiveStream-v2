@@ -342,7 +342,8 @@ function renderClientBlocks() {
       <td>${esc(d.camera_id)}</td><td>${d.revoked_at ? '<span class="dim">revoked</span>' : esc(ago(d.last_seen))}</td>
       <td>${d.revoked_at ? '' : (d.kind === 'launcher'
             ? `<a class="btn small" href="${API}/devices/${d.id}/setup.exe">Setup file</a> `
-            : `<button class="btn small" onclick="adminPairingCode(${d.id})">Pairing code</button> `) +
+            : `<button class="btn small" onclick="adminPairingCode(${d.id})">Pairing code</button> ` +
+              `<button class="btn small" onclick="showDeviceLog(${d.id})">Log</button> `) +
           `<button class="btn small danger" onclick="revokeDevice(${d.id})">Revoke</button>`}</td></tr>`).join('');
   setHtml('client-top', `
     <div class="client-head">
@@ -759,6 +760,17 @@ async function adminPairingCode(id) {
       <p>On the MK15: install the <b>Agrocast Remote</b> app (<a href="${API}/remote-app.apk">download</a>, or from the
       client's portal), open it and type this code. It works once, for ${r.valid_minutes} minutes. The client can also
       get codes in their portal (Set up your drones).</p>`);
+  } catch (e) { toast(e.message, true); }
+}
+
+// What the MK15 reported about itself: camera model, zoom answers, temperature readings...
+async function showDeviceLog(id) {
+  try {
+    const r = await api(`/devices/${id}/log`);
+    const text = r.lines.length ? r.lines.map(l => l.line).join('
+') : 'Nothing reported yet (it sends every few seconds while running).';
+    openModal('MK15 log (newest last)', `<pre style="max-height:60vh;overflow:auto;white-space:pre-wrap;font-size:11px">${esc(text)}</pre>
+      <div class="actions"><button class="btn small" onclick="showDeviceLog(${id})">Refresh</button></div>`);
   } catch (e) { toast(e.message, true); }
 }
 

@@ -53,6 +53,10 @@ CREATE TABLE IF NOT EXISTS pairings (
     code_hash TEXT PRIMARY KEY, device_id INTEGER NOT NULL REFERENCES devices(id),
     created_at REAL NOT NULL, expires_at REAL NOT NULL, used_at REAL, created_by TEXT
 );
+CREATE TABLE IF NOT EXISTS device_logs (       -- what each MK15 reports about itself (last lines only)
+    id INTEGER PRIMARY KEY AUTOINCREMENT, device_id INTEGER NOT NULL, ts REAL NOT NULL, line TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS device_logs_by_device ON device_logs (device_id, id);
 CREATE TABLE IF NOT EXISTS releases (
     component TEXT NOT NULL, version TEXT NOT NULL, sha256 TEXT NOT NULL, size INTEGER NOT NULL,
     created_at REAL NOT NULL, created_by TEXT, is_current INTEGER NOT NULL DEFAULT 0,
@@ -282,6 +286,21 @@ class Registry:
         with self._tx() as db:
             db.execute("UPDATE devices SET last_seen=? WHERE id=?", (self.clock(), device_id))
 
+    # ---------------------------------------------------------------- device logs (MK15 diagnostics)
+    def add_device_log(self, device_id, lines, keep=500):
+        now = self.clock()
+        with self._tx() as db:
+            db.executemany("INSERT INTO device_logs (device_id, ts, line) VALUES (?,?,?)",
+                           [(device_id, now, str(line)[:500]) for line in lines])
+            db.execute("DELETE FROM device_logs WHERE device_id=? AND id <= "
+                       "(SELECT id FROM device_logs WHERE device_id=? ORDER BY id DESC LIMIT 1 OFFSET ?)",
+                       (device_id, device_id, keep))
+
+    def device_log(self, device_id, limit=300):
+        rows = self._all("SELECT ts, line FROM device_logs WHERE device_id=? ORDER BY id DESC LIMIT ?",
+                         (device_id, int(limit)))
+        return list(reversed(rows))
+
     def delete_client(self, client_id):
         """Remove a client and everything under it, in one transaction. The audit log is kept.
         Returns the client-only code versions removed, so their package files can go too."""
@@ -291,6 +310,8 @@ class Registry:
             own = [dict(r) for r in db.execute("SELECT component, version FROM releases WHERE client_id=?",
                                                (client_id,)).fetchall()]
             db.execute("DELETE FROM pairings WHERE device_id IN (SELECT id FROM devices WHERE client_id=?)",
+                       (client_id,))
+            db.execute("DELETE FROM device_logs WHERE device_id IN (SELECT id FROM devices WHERE client_id=?)",
                        (client_id,))
             for table in ("devices", "cameras", "servers"):
                 db.execute(f"DELETE FROM {table} WHERE client_id=?", (client_id,))

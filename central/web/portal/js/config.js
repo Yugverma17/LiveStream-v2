@@ -42,6 +42,7 @@ function onConfigCamChange(){
   const gsel=document.getElementById('gimbal-cam-selector');
   if(gsel)gsel.value=selectedCamId;
   loadConfigForCamera(selectedCamId);
+  showCameraInfo(selectedCamId);
   fetchGimbalPresets();
   fetchGimbalStatus();
   followState={following:false,targetId:null};

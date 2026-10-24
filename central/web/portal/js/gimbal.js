@@ -232,15 +232,32 @@ async function fetchGimbalPresets(){
 }
 
 // ── CAMERA MODEL AND THERMAL (ZT6 / ZT30) ──
-// The remote asks the camera what it is and reports model, zoom range and (thermal cameras)
-// the hottest/coldest temperature of the picture with its readout. The zoom slider follows
-// the camera's real range: a ZT6 zooms 6x digitally, a ZR10 30x.
-let camInfo={};          // camera id -> {model, zoom_max, thermal}
+// The camera on each drone is picked under "Camera on this drone" (saved with that drone's
+// settings, and passed to its MK15), or left on Auto to use what the camera reports. The
+// controls follow it: zoom range (ZT6 6x digital, ZR10 30x) and the thermal tools.
+const CAMERA_MODELS={'ZR10':{zoom_max:30,thermal:false},'ZR30':{zoom_max:30,thermal:false},
+  'ZT30':{zoom_max:30,thermal:true},'ZT6':{zoom_max:6,thermal:true},
+  'A8 mini':{zoom_max:6,thermal:false},'A2 mini':{zoom_max:6,thermal:false}};
+let camInfo={};          // camera id -> {model, zoom_max, thermal} actually in use
+let camReported={};      // camera id -> last readout from its MK15
 let tempMode=false;      // tap on the video measures temperature instead of focusing
 function camIsThermal(camId){return !!(camInfo[camId]&&camInfo[camId].thermal);}
+function chosenModel(camId){const c=camConfigs[camId];return (c&&c.camera_model)||'auto';}
 function showCameraInfo(camId,st){
-  if(st.model!==undefined||st.zoom_max!==undefined)camInfo[camId]={model:st.model,zoom_max:st.zoom_max,thermal:!!st.thermal};
+  if(st)camReported[camId]=st;
+  const rep=camReported[camId]||{};
+  const chosen=chosenModel(camId);
+  if(chosen!=='auto'&&CAMERA_MODELS[chosen])camInfo[camId]=Object.assign({model:chosen},CAMERA_MODELS[chosen]);
+  else if(rep.model!==undefined||rep.zoom_max!==undefined)camInfo[camId]={model:rep.model,zoom_max:rep.zoom_max,thermal:!!rep.thermal};
+  else delete camInfo[camId];
   const info=camInfo[camId];
+  const msel=document.getElementById('gimbal-model-selector');
+  if(msel&&camId===selectedCamId){
+    msel.value=CAMERA_MODELS[chosen]?chosen:'auto';
+    const seen=rep.detected_model||(chosen==='auto'?rep.model:null);
+    msel.options[0].textContent=seen?`Auto (detected: ${seen})`:'Auto (detect)';
+  }
+  if(camId!==selectedCamId)return;
   const slider=document.getElementById('gimbal-zoom-slider');
   const max=(info&&Number(info.zoom_max))||30;
   if(slider&&String(slider.max)!==String(max)){slider.max=max;if(Number(slider.value)>max)slider.value=max;}
@@ -251,8 +268,19 @@ function showCameraInfo(camId,st){
   if(sec)sec.style.display=thermal?'block':'none';
   if(!thermal&&tempMode)toggleTempMode();
   const scene=document.getElementById('thermal-scene');
-  if(scene)scene.textContent=(thermal&&st.scene_max!=null&&st.scene_min!=null)
-    ?`Hottest ${Number(st.scene_max).toFixed(1)} °C · Coldest ${Number(st.scene_min).toFixed(1)} °C`:'';
+  if(scene)scene.textContent=(thermal&&rep.scene_max!=null&&rep.scene_min!=null)
+    ?`Hottest ${Number(rep.scene_max).toFixed(1)} °C · Coldest ${Number(rep.scene_min).toFixed(1)} °C`:'';
+}
+async function onCameraModelChange(){
+  if(!selectedCamId)return;
+  const v=document.getElementById('gimbal-model-selector').value;
+  if(!camConfigs[selectedCamId])camConfigs[selectedCamId]={conf:0.25,model:'yolov8s.pt',classes:{}};
+  camConfigs[selectedCamId].camera_model=v;
+  showCameraInfo(selectedCamId);
+  try{
+    await fetch(edgeUrl(`set_config`),{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({camera_id:selectedCamId,camera_model:v})});
+  }catch(e){}
 }
 function toggleTempMode(){
   tempMode=!tempMode;

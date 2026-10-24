@@ -43,6 +43,7 @@ MODELS = {
     b"73": ("A8 mini", 6.0, False),
     b"75": ("A2 mini", 6.0, False),
 }
+MODELS_BY_NAME = {m[0]: m for m in MODELS.values()}   # for the camera chosen in the portal
 THERMAL_SIZE = (640, 512)           # ZT6/ZT30 thermal sensor: point coordinates are in these pixels
 # 0x11 image types a portal may ask for (main picture / small picture), for ZT6/ZT30
 IMAGE_TYPES = {"split": 1,           # main: wide angle + thermal side by side, sub: zoom

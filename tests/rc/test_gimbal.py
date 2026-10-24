@@ -178,3 +178,17 @@ def test_view_switch_sends_the_image_type():
     g.set_image_type("thermal")
     g.set_image_type("nonsense")
     assert [p for p, _ in sock.sent] == [(siyi.SET_IMAGE_TYPE, bytes([8]))]
+
+
+def test_camera_chosen_in_the_portal_wins_over_detection():
+    sock = FakeSocket([reply(siyi.HARDWARE_ID, b"6B")])
+    g = Gimbal(sock=sock, link_binder=None)
+    assert g.query_model()[0] == "ZR10"
+    g.choose_model("ZT6")
+    assert g.model == ("ZT6", 6.0, True) and g.detected[0] == "ZR10" and g.thermal
+    g.send_absolute_zoom(20)
+    assert sock.sent[-1][0] == (siyi.ABSOLUTE_ZOOM, bytes([6, 0]))
+    g.choose_model("auto")
+    assert g.model[0] == "ZR10" and g.zoom_max == 30.0
+    g.choose_model("nonsense")
+    assert g.model[0] == "ZR10"

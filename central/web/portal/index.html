@@ -229,6 +229,17 @@
         <select class="cam-selector" id="gimbal-cam-selector" onchange="onGimbalCamChange()" style="margin-bottom:12px;">
           <option value="">No cameras added yet</option>
         </select>
+        <!-- which camera is fitted on that drone: the controls below follow it -->
+        <div style="font-size:10px;font-weight:700;color:var(--muted);letter-spacing:.5px;text-transform:uppercase;margin-bottom:6px;">Camera on this drone</div>
+        <select class="cam-selector" id="gimbal-model-selector" onchange="onCameraModelChange()" style="margin-bottom:12px;">
+          <option value="auto">Auto (detect)</option>
+          <option value="ZR10">ZR10 (zoom)</option>
+          <option value="ZT6">ZT6 (thermal)</option>
+          <option value="ZT30">ZT30 (zoom + thermal)</option>
+          <option value="ZR30">ZR30 (zoom)</option>
+          <option value="A8 mini">A8 mini</option>
+          <option value="A2 mini">A2 mini</option>
+        </select>
         <div class="gimbal-pad">
           <button class="gimbal-btn gp-up" title="Tilt up"
             onpointerdown="gimbalPress('up',this)" onpointerup="gimbalRelease('up',this)" onpointerleave="gimbalRelease('up',this)" onpointercancel="gimbalRelease('up',this)">

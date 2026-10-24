@@ -144,3 +144,39 @@ def test_connected_but_camera_silent_says_so_on_the_remote(tmp_path, monkeypatch
                 clock=lambda: next(clock), sleep=lambda s: None)
     st = service.read_status(str(tmp_path))
     assert st["state"] == "no_camera" and "camera isn't answering" in st["message"] and "Drone 1" in st["message"]
+
+
+# ---------------------------------------------------------------- the remote's log, sent to central
+def test_log_lines_go_to_central_and_wait_when_it_is_down():
+    import logging
+
+    from rc.gimbal_agent import config, remote_log
+    cfg = config.AgentConfig(camera_id="cam_drone", central_url="https://central.test", client="acme",
+                             device_token="agd_x")
+    down = {"on": True}
+    posts = []
+
+    class H2:
+        def post(self, url, json=None, headers=None, timeout=None):
+            if down["on"]:
+                raise OSError("offline")
+            posts.append((url, json, headers))
+            return FakeResponse(200)
+
+    h = remote_log.RemoteLog(cfg, http=H2())
+    logger = logging.getLogger("gimbal")
+    logger.addHandler(h)
+    logger.setLevel(logging.INFO)
+    try:
+        logger.info("[ZOOM] cmd=+1 NO ACK")
+        logging.getLogger("urllib3.connectionpool").warning("retrying")      # never shipped
+        assert h.flush_once() is False and len(h.pending) == 1                # kept for later
+        down["on"] = False
+        assert h.flush_once() is True and not h.pending
+        url, body, headers = posts[0]
+        assert url == "https://central.test/api/agent/log" and headers == {"X-Device-Token": "agd_x"}
+        assert body["client"] == "acme" and body["camera"] == "cam_drone"
+        assert len(body["lines"]) == 1 and body["lines"][0].endswith("[ZOOM] cmd=+1 NO ACK")
+    finally:
+        logger.removeHandler(h)
+    assert remote_log.attach(config.AgentConfig(api_base="http://x", api_key="k")) is None   # static: nothing

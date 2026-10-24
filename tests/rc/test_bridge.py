@@ -165,7 +165,8 @@ def test_readout_reports_model_and_thermal_scene_every_second_readout():
     b = Bridge(g, FakeLink(a))
     b.step(NOW)
     b.step(NOW + 1.0)
-    assert a.status[0] == {"yaw": 1.0, "pitch": 2.0, "zoom": 2.0, "model": "ZT6", "zoom_max": 6.0, "thermal": True}
+    assert a.status[0] == {"yaw": 1.0, "pitch": 2.0, "zoom": 2.0, "model": "ZT6", "zoom_max": 6.0, "thermal": True,
+                           "detected_model": None}
     assert a.status[1]["scene_max"] == 52.3 and a.status[1]["scene_min"] == 18.1
     zr10 = FakeGimbal(attitude={"yaw": 0, "pitch": 0, "roll": 0}, zoom=1.0, model=("ZR10", 30.0, False))
     a2 = FakeApi([cmd(), cmd()])
@@ -173,3 +174,12 @@ def test_readout_reports_model_and_thermal_scene_every_second_readout():
     b2.step(NOW)
     b2.step(NOW + 1.0)
     assert not zr10.named("query_scene_temps") and a2.status[0]["model"] == "ZR10"   # no thermal queries
+
+
+def test_the_portals_camera_choice_reaches_the_gimbal():
+    class Chooser(FakeGimbal):
+        def choose_model(self, name):
+            self.calls.append(("choose_model", name))
+    g = Chooser()
+    Bridge(g, FakeLink(FakeApi([cmd(camera_model="ZT6")]))).step(NOW)
+    assert ("choose_model", "ZT6") in g.calls
