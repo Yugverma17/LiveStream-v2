@@ -91,7 +91,10 @@ function attachGimbalDrag(camId){
     hideIndicator();
     gimbalSend();
     if(gimbalPressed.size===0&&gimbalInterval){clearInterval(gimbalInterval);gimbalInterval=null;}
-    if(wasTap){if(tempMode&&camIsThermal(camId))gimbalMeasureAt(camId,video,tapX,tapY);else gimbalFocusAt(camId,video,tapX,tapY);}
+    if(wasTap){
+      gimbalFocusAt(camId,video,tapX,tapY);                         // focus there, on every camera
+      if(tempMode&&camIsThermal(camId))gimbalMeasureAt(camId,video,tapX,tapY);   // and read its temperature
+    }
   }
   video.addEventListener('pointerup',endDrag);
   video.addEventListener('pointercancel',endDrag);
@@ -278,13 +281,9 @@ function showCameraInfo(camId,st){
   const thermal=camIsThermal(camId);
   const sec=document.getElementById('thermal-section');
   if(sec)sec.style.display=thermal?'block':'none';
-  if(!thermal&&tempMode)toggleTempMode();
-  // no autofocus (ZT6): no focus button, and a tap measures temperature instead
-  const af=!info||info.autofocus!==false;
-  const afBtn=document.getElementById('gimbal-autofocus-btn');
-  if(afBtn)afBtn.style.display=af?'':'none';
-  if(!af&&thermal&&!tempMode)toggleTempMode();
-  if(!af&&!thermal)document.getElementById('tap-hint').textContent='';
+  if(!thermal&&tempMode)toggleTempMode(true);
+  // thermal camera (ZT6): a tap focuses AND reads the temperature, so measuring starts on
+  if(thermal&&!tempMode&&!tempModeSetByUser)toggleTempMode(true);
   showViewState(camId);
   const scene=document.getElementById('thermal-scene');
   if(scene)scene.textContent=(thermal&&rep.scene_max!=null&&rep.scene_min!=null)
@@ -301,10 +300,12 @@ async function onCameraModelChange(){
       body:JSON.stringify({camera_id:selectedCamId,camera_model:v})});
   }catch(e){}
 }
-function toggleTempMode(){
+let tempModeSetByUser=false;   // once the switch is used by hand, keep the user's choice
+function toggleTempMode(auto){
   tempMode=!tempMode;
+  if(!auto)tempModeSetByUser=true;
   document.getElementById('temp-mode-track').classList.toggle('on',tempMode);
-  document.getElementById('tap-hint').textContent=tempMode?'Tap the video to read the temperature there':'Tap the video to focus on that point';
+  document.getElementById('tap-hint').textContent=tempMode?'Tap the video to focus there and read its temperature':'Tap the video to focus on that point';
 }
 // The active view button lit; on a ZT6 the zoom controls only work in Main view
 function showViewState(camId){

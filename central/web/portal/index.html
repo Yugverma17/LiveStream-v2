@@ -283,11 +283,11 @@
             <button class="gimbal-zoom-btn" style="flex:1" data-view="wide" onclick="setThermalView('wide')">Main</button>
             <button class="gimbal-zoom-btn" style="flex:1" data-view="split" onclick="setThermalView('split')">Both</button>
           </div>
-          <div class="theme-toggle" onclick="toggleTempMode()" style="margin-top:10px;">
+          <div class="theme-toggle" onclick="toggleTempMode(false)" style="margin-top:10px;">
             <div class="toggle-track" id="temp-mode-track"></div>
             <span class="theme-label" id="temp-mode-label">Tap video to measure temperature</span>
           </div>
-          <div style="font-size:10px;color:var(--dim);margin-top:4px;line-height:1.4;">Works on the Thermal picture: tap a point to read its temperature.</div>
+          <div style="font-size:10px;color:var(--dim);margin-top:4px;line-height:1.4;">A tap focuses and reads the temperature there (best on the Thermal view).</div>
           <div style="font-size:12px;margin-top:8px;font-family:'JetBrains Mono',monospace;" id="thermal-scene"></div>
           <div style="font-size:12px;margin-top:4px;font-family:'JetBrains Mono',monospace;color:var(--g4);" id="thermal-last"></div>
         </div>
