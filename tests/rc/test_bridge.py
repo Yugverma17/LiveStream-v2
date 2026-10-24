@@ -115,3 +115,28 @@ def test_run_survives_a_failing_cycle_and_always_stops_at_the_end():
     stops = g.named("stop")
     assert len(stops) == 2          # failsafe after the failed cycle, then the final stop
     assert g.calls[-1] == ("stop",)
+
+
+# ---------------------------------------------------------------- the MK15's own clock doesn't matter
+def test_commands_judged_on_the_servers_clock_not_the_remotes():
+    # MK15 clock an hour ahead (Drone 1's new remote): fresh commands must still move the gimbal
+    b, g, _ = make(cmd(pan=30, tilt=-10, zoom=1, ts=NOW, now=NOW + 0.2),
+                   cmd(follow={"active": True, "ts": NOW + 0.1, "pan": 12, "tilt": 3}, now=NOW + 0.3))
+    b.step(NOW + 3600)
+    b.step(NOW + 3600.1)
+    assert speeds(g) == [(30, -10), (12, 3)]
+    assert g.named("send_zoom") == [("send_zoom", 1), ("send_zoom", 0)]       # zoom in, then stop
+
+
+def test_stale_on_the_servers_clock_is_still_stopped_even_if_the_remote_clock_lags():
+    b, g, _ = make(cmd(pan=30, ts=NOW, now=NOW + 2),
+                   cmd(follow={"active": True, "ts": NOW, "pan": 12, "tilt": 3}, now=NOW + 2))
+    b.step(NOW - 3600)                                   # MK15 clock an hour behind
+    b.step(NOW - 3600)
+    assert speeds(g) == [(0, 0), (0, 0)]
+
+
+def test_older_servers_without_now_use_the_remotes_clock_as_before():
+    b, g, _ = make(cmd(pan=30, ts=NOW - 2))
+    b.step(NOW)
+    assert speeds(g) == [(0, 0)]

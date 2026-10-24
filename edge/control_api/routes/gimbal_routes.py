@@ -130,6 +130,9 @@ def build(store, live):
             for kind in ("focus", "zoom_target", "attitude_target", "save_preset_request"):
                 cmd[kind] = live.one_shot[kind].pop(camera_id, None)
             cmd["follow"] = live.follow_cmds.get(camera_id)   # the remote arbitrates
+            # this server's clock: the "ts" values above are on it, so the remote judges how old a
+            # command is against this, not its own clock (which may be off on an MK15)
+            cmd["now"] = time.time()
         return cmd
 
     return r

@@ -277,3 +277,11 @@ def test_cameras_need_plain_stream_names_and_short_names(client):
     assert cam["name"] == "Ravi's <drone>"                              # free text: the website escapes it
     assert post(client, "rename_camera", {"id": "cam_drone-2_b", "name": "n" * 81}).status_code == 400
     assert post(client, "rename_camera", {"id": "cam_drone-2_b", "name": "North"}).json()["camera"]["name"] == "North"
+
+
+def test_gimbal_poll_carries_the_servers_clock(client):
+    """The remote judges command age against this, not its own (possibly wrong) clock."""
+    import time as _t
+    post(client, "set_gimbal_cmd", {"camera_id": "cam_drone", "pan": 20})
+    c = get(client, "get_gimbal_cmd", camera_id="cam_drone").json()
+    assert abs(c["now"] - _t.time()) < 5 and 0 <= c["now"] - c["ts"] < 5

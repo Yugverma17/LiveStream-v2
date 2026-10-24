@@ -65,14 +65,19 @@ class Bridge:
 
     def _drive(self, cmd, now):
         pan, tilt, zoom = cmd.get("pan", 0), cmd.get("tilt", 0), cmd.get("zoom", 0)
+        # How old a command is, on the SERVER's clock: "ts" is stamped by the server, and an MK15
+        # whose own clock was off by over a second dropped every command as stale (Drone 1's new
+        # MK15: connected, camera answering, nothing moved). Older servers don't send "now".
+        server_now = cmd.get("now")
+        ref = server_now if isinstance(server_now, (int, float)) else now
         ts = cmd.get("ts", 0)
-        if ts and now - ts > STALE_TIMEOUT:
+        if ts and ref - ts > STALE_TIMEOUT:
             pan = tilt = zoom = 0
 
         manual = pan != 0 or tilt != 0
         follow = cmd.get("follow")
         follow_fresh = bool(follow and follow.get("active") and follow.get("ts")
-                            and now - follow.get("ts", 0) <= STALE_TIMEOUT)
+                            and ref - follow.get("ts", 0) <= STALE_TIMEOUT)
         if manual:
             out_pan, out_tilt = pan, tilt
         elif follow_fresh:
