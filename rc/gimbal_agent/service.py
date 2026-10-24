@@ -177,6 +177,11 @@ def run(state_dir, should_stop, gimbal=None, http=None, clock=time.time, sleep=t
                 elif link.failing_since is not None:
                     write_status(state_dir, "reconnecting", f"{name}: reconnecting...", camera=name,
                                  version=installed_version())
+                elif not getattr(gimbal, "reachable", True):
+                    # the server is fine but the camera doesn't answer: say so on the MK15 itself
+                    write_status(state_dir, "no_camera", f"{name}: connected, but the camera isn't answering. "
+                                 "Is the drone on and linked to this remote?", camera=name,
+                                 version=installed_version())
                 else:
                     write_status(state_dir, "connected", f"Connected - {name}", camera=name,
                                  version=installed_version())

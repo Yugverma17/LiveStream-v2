@@ -71,3 +71,71 @@ def test_stop_sends_zero_speed_and_zoom_stop():
     Gimbal(sock=sock).stop()
     assert [p for p, _ in sock.sent] == [(siyi.GIMBAL_SPEED, siyi.speed_payload(0, 0)),
                                         (siyi.MANUAL_ZOOM, siyi.manual_zoom_payload(0))]
+
+
+# ---------------------------------------------------------------- drone link (camera not answering)
+from rc.gimbal_agent import gimbal as gimbal_mod  # noqa: E402
+
+
+class Binder:
+    """Stands in for bind_to_drone_link: records calls, answers as told."""
+    def __init__(self, answer):
+        self.answer, self.calls = answer, []
+
+    def __call__(self, sock):
+        self.calls.append(sock)
+        return self.answer(sock) if callable(self.answer) else self.answer
+
+
+def silent_gimbal(binder, now):
+    return Gimbal(sock=FakeSocket(), link_binder=binder, clock=lambda: now[0])
+
+
+def test_a_camera_that_answers_never_touches_the_link():
+    sock = FakeSocket([reply(siyi.CURRENT_ZOOM, bytes([2, 0]))] * 5)
+    binder = Binder((None, "unused"))
+    g = Gimbal(sock=sock, link_binder=binder)
+    for _ in range(5):
+        assert g.query_zoom() == 2.0
+    assert binder.calls == [] and g.reachable and not g.on_link          # like Drone 2: unchanged
+
+
+def test_silent_camera_ties_traffic_to_the_drone_link_once():
+    now = [100.0]
+    binder = Binder(lambda sock: (sock, "Android network eth0 (192.168.144.20)"))
+    g = silent_gimbal(binder, now)
+    g.query_attitude()
+    g.query_zoom()
+    assert binder.calls == [] and g.reachable                             # two misses: not yet
+    g.query_attitude()
+    assert len(binder.calls) == 1 and g.on_link and not g.reachable
+    for _ in range(5):
+        g.query_zoom()
+    assert len(binder.calls) == 1                                         # once is enough
+    g.sock.replies.append(reply(siyi.CURRENT_ZOOM, bytes([3, 0])))
+    assert g.query_zoom() == 3.0 and g.reachable                          # answering again
+
+
+def test_a_new_link_socket_replaces_the_old_one_and_failures_retry_later():
+    now = [0.0]
+    fresh = FakeSocket([reply(siyi.CURRENT_ZOOM, bytes([1, 0]))])
+    attempts = iter([(None, "no 192.168.144.x address on this device"), (fresh, "source address 192.168.144.20")])
+    binder = Binder(lambda sock: next(attempts))
+    g = silent_gimbal(binder, now)
+    for _ in range(3):
+        g.query_zoom()
+    assert len(binder.calls) == 1 and not g.on_link                        # failed: try again later
+    for _ in range(3):
+        g.query_zoom()
+    assert len(binder.calls) == 1                                          # not before 30 s
+    now[0] = 31.0
+    g.query_zoom()
+    assert len(binder.calls) == 2 and g.on_link and g.sock is fresh
+    assert g.query_zoom() == 1.0 and fresh.timeout == 0.05
+    g.send_speed(10, 0)
+    assert fresh.sent[-1][0][0] == siyi.GIMBAL_SPEED                       # commands use the new socket
+
+
+def test_outside_the_android_app_binding_does_nothing():
+    sock = FakeSocket()
+    assert gimbal_mod.bind_to_drone_link(sock) == (None, "not running inside the Android app")

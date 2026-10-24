@@ -14,16 +14,104 @@ from . import siyi
 log = logging.getLogger("gimbal")
 
 GIMBAL_ADDR = ("192.168.144.25", 37260)   # fixed for ZR10 / A8 mini / ZR30 via the MK15
+LINK_PREFIX = "192.168.144."               # the MK15's own address on the drone link
+SILENT_BEFORE_LINK = 3                     # queries in a row with no reply before trying the link
+LINK_RETRY_S = 30.0
+
+
+def bind_to_drone_link(sock, prefix=LINK_PREFIX):
+    """Send the camera's traffic over the drone link instead of the MK15's internet.
+
+    Android sends an app's traffic over its default network (Wi-Fi or mobile data) unless a
+    socket is tied to another network. With Wi-Fi on, packets for the camera can leave
+    through Wi-Fi and never arrive (seen on one MK15 while another worked). Tries:
+      1. Android's ConnectivityManager: the network holding a 192.168.144.x address,
+         network.bindSocket() on this socket;
+      2. else a new socket sending FROM the MK15's 192.168.144.x address.
+    Returns (socket to use, how) or (None, why not). Outside the Android app (Termux,
+    tests) it does nothing.
+    """
+    try:
+        from java import jclass               # Chaquopy: only inside the Agrocast Remote app
+    except ImportError:
+        return None, "not running inside the Android app"
+    try:
+        try:
+            app = jclass("com.chaquo.python.Python").getPlatform().getApplication()
+        except Exception:
+            app = jclass("android.app.ActivityThread").currentApplication()
+        cm = app.getSystemService("connectivity")
+        for net in cm.getAllNetworks():
+            lp = cm.getLinkProperties(net)
+            if lp is None:
+                continue
+            addrs = [la.getAddress().getHostAddress() for la in lp.getLinkAddresses()]
+            if any(a.startswith(prefix) for a in addrs):
+                pfd = jclass("android.os.ParcelFileDescriptor").fromFd(sock.fileno())
+                try:
+                    net.bindSocket(pfd.getFileDescriptor())     # the dup shares the socket
+                finally:
+                    pfd.close()
+                return sock, f"Android network {lp.getInterfaceName()} ({', '.join(addrs)})"
+        NI = jclass("java.net.NetworkInterface")
+        for iface in NI.getNetworkInterfaces() or []:
+            for a in iface.getInetAddresses() or []:
+                ip = a.getHostAddress()
+                if ip.startswith(prefix):
+                    new = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                    new.bind((ip, 0))
+                    return new, f"source address {ip} on {iface.getName()}"
+        return None, f"no {prefix}x address on this device (is the drone link up?)"
+    except Exception as e:
+        return None, f"failed: {e}"
 
 
 class Gimbal:
-    def __init__(self, addr=GIMBAL_ADDR, sock=None, verify_reply_crc=True):
+    def __init__(self, addr=GIMBAL_ADDR, sock=None, verify_reply_crc=True, link_binder=bind_to_drone_link,
+                 clock=time.time):
         self.addr = addr
         self.sock = sock or socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.settimeout(0.05)
         self.seq = siyi.Sequencer()
         self.verify_reply_crc = verify_reply_crc
         self.bad_replies = 0                # replies dropped for a bad CRC or shape
+        self.link_binder, self.clock = link_binder, clock
+        self.silent = 0                     # queries in a row the camera didn't answer
+        self.ever_answered = False
+        self.link_tried_at = None
+        self.on_link = False                # traffic tied to the drone link (see bind_to_drone_link)
+
+    @property
+    def reachable(self):
+        """The camera answers our queries (False once a few in a row go unanswered)."""
+        return self.silent < SILENT_BEFORE_LINK
+
+    def _answered(self, ok):
+        if ok:
+            if not self.ever_answered or self.silent >= SILENT_BEFORE_LINK:
+                log.info("[GIMBAL] camera answering%s", " (over the drone link)" if self.on_link else "")
+            self.ever_answered, self.silent = True, 0
+            return
+        self.silent += 1
+        if self.silent == SILENT_BEFORE_LINK:
+            log.warning("[GIMBAL] camera not answering at %s:%s", *self.addr)
+        now = self.clock()
+        if (self.silent >= SILENT_BEFORE_LINK and not self.on_link and self.link_binder
+                and (self.link_tried_at is None or now - self.link_tried_at >= LINK_RETRY_S)):
+            self.link_tried_at = now
+            sock, how = self.link_binder(self.sock)
+            if sock is None:
+                log.warning("[LINK] can't tie camera traffic to the drone link: %s", how)
+                return
+            if sock is not self.sock:
+                try:
+                    self.sock.close()
+                except Exception:                   # only tidying up the old socket
+                    pass
+                self.sock = sock
+                self.sock.settimeout(0.05)
+            self.on_link = True
+            log.info("[LINK] camera traffic now goes over %s", how)
 
     # ---------------------------------------------------------------- transport
     def _packet(self, cmd_id, payload):
@@ -48,11 +136,13 @@ class Gimbal:
                     self.bad_replies += 1
                     continue
                 if parsed[0] == cmd_id:
+                    self._answered(True)
                     return parsed[1]
         except (socket.timeout, OSError):
             pass
         finally:
             self.sock.settimeout(0.05)
+        self._answered(False)
         return None
 
     # ---------------------------------------------------------------- readouts

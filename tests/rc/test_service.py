@@ -112,3 +112,35 @@ def test_unpair_forgets_the_remote(tmp_path):
     service.write_status(str(tmp_path), "connected", "Connected - Drone 1")
     service.unpair(str(tmp_path))
     assert not service.is_paired(str(tmp_path)) and service.read_status(str(tmp_path))["state"] == "starting"
+
+
+def test_connected_but_camera_silent_says_so_on_the_remote(tmp_path, monkeypatch):
+    (tmp_path / "agent.json").write_text(json.dumps(AGENT))
+
+    class Api:
+        def poll_cmd(self):
+            return {"pan": 0, "tilt": 0, "zoom": 0, "ts": 0}
+
+        def report_status(self, **kw):
+            pass
+
+    class Link:
+        def __init__(self, *a, **k):
+            self.api, self.failing_since = Api(), None
+
+        def current(self, now):
+            return self.api
+
+        def report(self, ok, now):
+            pass
+
+    monkeypatch.setattr(service, "ServerLink", Link)
+    http = Http({"/api/agent/manifest": FakeResponse(404)})
+    g = FakeGimbal()
+    g.reachable = False
+    ticks = iter(range(2))
+    clock = iter(float(i) for i in range(100))
+    service.run(str(tmp_path), should_stop=lambda: next(ticks, None) is None, gimbal=g, http=http,
+                clock=lambda: next(clock), sleep=lambda s: None)
+    st = service.read_status(str(tmp_path))
+    assert st["state"] == "no_camera" and "camera isn't answering" in st["message"] and "Drone 1" in st["message"]
