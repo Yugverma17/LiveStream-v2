@@ -30,6 +30,6 @@ setInterval(()=>{
   const l=document.getElementById('telem-links');
   const k=document.getElementById('clock');
   if(c)c.textContent=cameras.length;
-  if(l)l.textContent=cameras.filter(x=>document.getElementById('offline-'+x.id)?.style.display==='none').length;
+  if(l)l.textContent=cameras.filter(x=>{const o=document.getElementById('offline-'+x.id);return !!o&&o.style.display==='none';}).length;
   if(k)k.textContent=new Date().toUTCString().slice(17,25);
 },1000);

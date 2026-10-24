@@ -139,7 +139,7 @@ function setStreamLive(camId,live){
   if(offlineText&&!live){offlineText.textContent='Stream offline';offlineText.classList.remove('connecting');}
   if(health)health.className='stream-card-health'+(live?' live':'');
   if(listH)listH.className='cam-health'+(live?' live':'');
-  const anyLive=cameras.some(c=>document.getElementById('offline-'+c.id)?.style.display==='none');
+  const anyLive=cameras.some(c=>{const o=document.getElementById('offline-'+c.id);return !!o&&o.style.display==='none';});
   document.getElementById('main-status-text').textContent=anyLive?'Live':'Offline';
   document.getElementById('main-status').className='live-pill'+(anyLive?' live':'');
 }

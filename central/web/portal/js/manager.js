@@ -63,14 +63,14 @@ function startCamRecord(camId){
     const blob=new Blob(chunks,{type:mime||'video/webm'});
     const cam=cameras.find(c=>c.id===camId);
     const ext=mime.includes('mp4')?'mp4':'webm';
-    const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=`${cam?.name||camId}_${Date.now()}.${ext}`;a.click();
+    const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=`${(cam&&cam.name)||camId}_${Date.now()}.${ext}`;a.click();
     delete recorders[camId];
     const btn=document.getElementById('rec-'+camId);if(btn)btn.classList.remove('recording');
   };
   mr.start(1000);draw();recorders[camId]={mr,chunks};
   const btn=document.getElementById('rec-'+camId);if(btn)btn.classList.add('recording');
 }
-function stopCamRecord(camId){if(recorders[camId]?.mr?.state!=='inactive')recorders[camId]?.mr?.stop();}
+function stopCamRecord(camId){const r=recorders[camId];if(r&&r.mr&&r.mr.state!=='inactive')r.mr.stop();}
 
 // ── SNAPSHOT ──
 
@@ -99,6 +99,6 @@ function snapshot(camId){
   const c=document.createElement('canvas');c.width=v.videoWidth||1920;c.height=v.videoHeight||1080;
   c.getContext('2d').drawImage(v,0,0);
   const cam=cameras.find(x=>x.id===camId);
-  const a=document.createElement('a');a.href=c.toDataURL('image/png');a.download=`${cam?.name||camId}_${Date.now()}.png`;a.click();
+  const a=document.createElement('a');a.href=c.toDataURL('image/png');a.download=`${(cam&&cam.name)||camId}_${Date.now()}.png`;a.click();
 }
 function snapshotAll(){cameras.forEach(c=>snapshot(c.id));}

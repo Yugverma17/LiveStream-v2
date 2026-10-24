@@ -15,7 +15,7 @@ let camConfigs={};  // {cam_id: {conf, model, classes}}
 
 // Anything that came from the server (camera and preset names, ids, labels) goes into HTML
 // only through esc(): those values can be set by anyone with this server's API key.
-const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 // Buttons carry their camera id in data-cam (escaped) instead of inside onclick="...('id')"
 const camOf=el=>el.closest('[data-cam]').dataset.cam;
 
@@ -29,3 +29,6 @@ const COCO_GROUPS={
   "Kitchen & Food":[{id:40,name:"wine glass"},{id:41,name:"cup"},{id:42,name:"fork"},{id:43,name:"knife"},{id:44,name:"spoon"},{id:45,name:"bowl"},{id:46,name:"banana"},{id:47,name:"apple"},{id:55,name:"cake"}],
   "Other":[{id:9,name:"traffic light"},{id:10,name:"fire hydrant"},{id:11,name:"stop sign"},{id:13,name:"bench"},{id:73,name:"book"},{id:74,name:"clock"},{id:76,name:"scissors"},{id:77,name:"teddy bear"}]
 };
+
+// every COCO class in one list (instead of Array.flat(), which old browsers lack)
+function allCocoClasses(){return [].concat.apply([],Object.values(COCO_GROUPS));}

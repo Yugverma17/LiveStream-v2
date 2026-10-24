@@ -30,7 +30,8 @@ function renderCountsForCamera(){
   if(!allCids.size){grid.innerHTML='<div style="font-size:12px;color:var(--dim);text-align:center;padding:10px;">No active detections</div>';return;}
   let html='';
   allCids.forEach(cid=>{
-    const label=Object.values(filteredData)[0]?.[cid]?.label||`class ${cid}`;
+    const first=Object.values(filteredData)[0];
+    const label=(first&&first[cid]&&first[cid].label)||`class ${cid}`;
     const color=colors[cid]||'#74c69d';
     let inFrame=0,total=0,unique=0;
     // Number(): counts come from the server; a string here would otherwise be pasted into the HTML
@@ -88,8 +89,8 @@ async function stopSession(){
     const r = await fetch(edgeUrl(`stop_session`),{
       method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({
-        camera: cam?.name||'All Cameras',
-        camera_id: cam?.id||'',
+        camera: (cam&&cam.name)||'All Cameras',
+        camera_id: (cam&&cam.id)||'',
         model: cfg.model||'yolov8s.pt',
         conf: cfg.conf||0.25,
         classes: Object.values(cfg.classes||{})
@@ -138,7 +139,8 @@ function downloadCSV(){
   const selectedCam=sel?sel.value:'all';
   const filtered=selectedCam==='all'?sessions:sessions.filter(s=>s.camera_id===selectedCam);
   if(!filtered.length){alert('No sessions to download.');return;}
-  const camLabel=selectedCam==='all'?'all':cameras.find(c=>c.id===selectedCam)?.name||selectedCam;
+  const selCam=cameras.find(c=>c.id===selectedCam);
+  const camLabel=selectedCam==='all'?'all':(selCam&&selCam.name)||selectedCam;
   const h=['Session ID','Camera','Start','End','Model','Conf','Classes','Counts'];
   const rows=filtered.map(s=>[s.id,s.camera,new Date(s.start*1000).toLocaleString(),new Date(s.end*1000).toLocaleString(),s.model,s.conf,(s.classes||[]).join('; '),JSON.stringify(s.counts||{})]);
   const csv=[h,...rows].map(r=>r.map(v=>`"${String(v).replace(/"/g,'""')}"`).join(',')).join('\n');

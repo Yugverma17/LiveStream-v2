@@ -257,3 +257,15 @@ def test_portal_never_pastes_server_values_into_html_unescaped(central):
         assert raw not in js, raw
     # no server value inside an onclick string: buttons read their id from data-* attributes
     assert not re.search(r"""onclick="[^"]*\('\$\{""", js)
+
+
+def test_portal_js_runs_on_old_android_browsers(central):
+    """The MK15's built-in browser is years old: one '?.' or '??' and the whole script file
+    fails to load (no cameras, no drone setup list). Keep the portal to ES2017 syntax."""
+    import re
+    page = central.http.get("/portal/").text
+    for s in re.findall(r'src="(js/[a-z]+\.js)"', page):
+        code = "\n".join(line for line in central.http.get(f"/portal/{s}").text.splitlines()
+                         if not line.lstrip().startswith("//"))
+        assert "?." not in code and "??" not in code, s
+        assert not re.search(r"\.(flat|flatMap|replaceAll|at)\(", code), s

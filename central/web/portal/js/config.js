@@ -107,7 +107,7 @@ function toggleClass(id,name){
 }
 function selectAllClasses(){
   if(!camConfigs[selectedCamId])camConfigs[selectedCamId]={conf:0.25,model:'yolov8s.pt',classes:{}};
-  Object.values(COCO_GROUPS).flat().forEach(item=>{camConfigs[selectedCamId].classes[item.id]=item.name;});
+  allCocoClasses().forEach(item=>{camConfigs[selectedCamId].classes[item.id]=item.name;});
   document.querySelectorAll('.class-item input').forEach(cb=>cb.checked=true);
 }
 function clearAllClasses(){
@@ -121,7 +121,8 @@ async function applyClasses(){
   const classes={};
   document.querySelectorAll('.class-item input[type=checkbox]:checked').forEach(cb=>{
     const id=parseInt(cb.id.replace('cls-',''));
-    const name=Object.values(COCO_GROUPS).flat().find(i=>i.id===id)?.name||String(id);
+    const found=allCocoClasses().find(i=>i.id===id);
+    const name=found?found.name:String(id);
     classes[id]=name;
   });
   if(!camConfigs[selectedCamId])camConfigs[selectedCamId]={conf:0.25,model:'yolov8s.pt',classes:{}};
@@ -156,7 +157,7 @@ function updateConf(val){
 async function pushConf(){
   try{
     await fetch(edgeUrl(`set_config`),{method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({camera_id:selectedCamId,conf:camConfigs[selectedCamId]?.conf||0.25})});
+      body:JSON.stringify({camera_id:selectedCamId,conf:(camConfigs[selectedCamId]&&camConfigs[selectedCamId].conf)||0.25})});
     setApiStatus(true);
   }catch(e){setApiStatus(false);}
 }
