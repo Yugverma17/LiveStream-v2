@@ -188,7 +188,9 @@ class LiveState:
         self.gimbal_cmds = {}            # cam -> {pan, tilt, zoom, ts}
         self.one_shot = {                # cam -> value; popped when the remote reads them
             "center": {}, "focus": {}, "zoom_target": {}, "attitude_target": {}, "save_preset_request": {},
+            "measure_temp": {}, "image_type": {},
         }
+        self.temps = {}                  # cam -> latest "measure here" answer from the remote
         self.gimbal_status = {}          # cam -> {yaw, pitch, zoom, ts}
         self.follow_targets = {}         # cam -> {track_id, class_id, ts}
         self.follow_cmds = {}            # cam -> {pan, tilt, active, ts}

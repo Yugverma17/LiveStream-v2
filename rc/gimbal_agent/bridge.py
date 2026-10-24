@@ -19,6 +19,7 @@ log = logging.getLogger("bridge")
 POLL_INTERVAL = 0.1
 STALE_TIMEOUT = 1.0
 READOUT_INTERVAL = 1.0
+SCENE_TEMP_EVERY = 2                    # thermal cameras: hottest/coldest every 2nd readout (2 s)
 
 
 class Bridge:
@@ -27,6 +28,7 @@ class Bridge:
         self.link = link
         self.last_pan = self.last_tilt = self.last_zoom = 0
         self.last_readout = 0.0
+        self.readouts = 0
         self.speed_since = None             # diagnostics: how long each speed really ran
         self.speed_val = (0, 0)
 
@@ -55,6 +57,13 @@ class Bridge:
         att = cmd.get("attitude_target")
         if att:
             self.gimbal.send_set_attitude(att.get("yaw", 0), att.get("pitch", 0))
+        measure = cmd.get("measure_temp")
+        if measure:                       # the portal asked for the temperature at a point
+            r = self.gimbal.measure_point(measure.get("x", 0.5), measure.get("y", 0.5))
+            api.report_temperature(dict(r or {}, ok=bool(r), nx=measure.get("x"), ny=measure.get("y"),
+                                        request_id=measure.get("request_id")))
+        if cmd.get("image_type"):
+            self.gimbal.set_image_type(cmd["image_type"])
         req = cmd.get("save_preset_request")
         if req:
             # save the gimbal's TRUE angle, not the last command (it may not have got there)
@@ -103,8 +112,18 @@ class Bridge:
     def _readout(self, api):
         att = self.gimbal.query_attitude()
         zoom = self.gimbal.query_zoom()
+        model = self.gimbal.query_model()               # asked once, then remembered
+        extra = {}
+        if model:
+            extra = {"model": model[0], "zoom_max": model[1], "thermal": model[2]}
+            self.readouts += 1
+            if model[2] and self.readouts % SCENE_TEMP_EVERY == 0:
+                scene = self.gimbal.query_scene_temps()
+                if scene:
+                    extra.update(scene_max=scene["max"], scene_min=scene["min"])
         if att or zoom is not None:
-            api.report_status(yaw=att["yaw"] if att else None, pitch=att["pitch"] if att else None, zoom=zoom)
+            api.report_status(yaw=att["yaw"] if att else None, pitch=att["pitch"] if att else None, zoom=zoom,
+                              **extra)
 
     def _diagnostics(self, out_pan, out_tilt, manual, now):
         """Ground truth for 'how long did it really turn', at the actuator."""

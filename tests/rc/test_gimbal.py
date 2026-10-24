@@ -139,3 +139,42 @@ def test_a_new_link_socket_replaces_the_old_one_and_failures_retry_later():
 def test_outside_the_android_app_binding_does_nothing():
     sock = FakeSocket()
     assert gimbal_mod.bind_to_drone_link(sock) == (None, "not running inside the Android app")
+
+
+# ---------------------------------------------------------------- model, zoom range, thermal
+def test_model_is_asked_once_and_caps_absolute_zoom():
+    sock = FakeSocket([reply(siyi.HARDWARE_ID, b"83xxxxxxxx")])
+    g = Gimbal(sock=sock, link_binder=None)
+    assert g.query_model() == ("ZT6", 6.0, True) and g.query_model() == ("ZT6", 6.0, True)
+    assert [p[0] for p, _ in sock.sent].count(siyi.HARDWARE_ID) == 1         # remembered
+    g.send_absolute_zoom(10)
+    assert sock.sent[-1][0] == (siyi.ABSOLUTE_ZOOM, bytes([6, 0]))           # a ZT6 tops out at 6x
+    assert Gimbal(sock=FakeSocket(), link_binder=None).zoom_max == 30.0       # unknown: as before
+
+
+def test_a_silent_camera_is_asked_its_model_again_when_it_comes_back():
+    sock = FakeSocket([reply(siyi.HARDWARE_ID, b"6B")])
+    g = Gimbal(sock=sock, link_binder=None)
+    assert g.query_model()[0] == "ZR10"
+    for _ in range(3):
+        g.query_zoom()                                                     # camera swapped: silence
+    assert g.model is None
+    sock.replies.append(reply(siyi.HARDWARE_ID, b"83"))
+    assert g.query_model()[0] == "ZT6"
+
+
+def test_measure_point_maps_to_thermal_pixels():
+    sock = FakeSocket([reply(siyi.TEMP_AT_POINT, siyi.i16(3655) + siyi.u16(320) + siyi.u16(256))])
+    g = Gimbal(sock=sock, link_binder=None)
+    assert g.measure_point(0.5, 0.5) == {"temp": 36.55, "x": 320, "y": 256}
+    assert sock.sent[-1][0] == (siyi.TEMP_AT_POINT, siyi.temp_point_payload(320, 256, 1))
+    assert g.measure_point(2, -1) is None                                   # no answer
+    assert sock.sent[-1][0] == (siyi.TEMP_AT_POINT, siyi.temp_point_payload(639, 0, 1))   # clamped
+
+
+def test_view_switch_sends_the_image_type():
+    sock = FakeSocket()
+    g = Gimbal(sock=sock, link_binder=None)
+    g.set_image_type("thermal")
+    g.set_image_type("nonsense")
+    assert [p for p, _ in sock.sent] == [(siyi.SET_IMAGE_TYPE, bytes([8]))]

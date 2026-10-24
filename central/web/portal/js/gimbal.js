@@ -91,7 +91,7 @@ function attachGimbalDrag(camId){
     hideIndicator();
     gimbalSend();
     if(gimbalPressed.size===0&&gimbalInterval){clearInterval(gimbalInterval);gimbalInterval=null;}
-    if(wasTap)gimbalFocusAt(camId,video,tapX,tapY);
+    if(wasTap){if(tempMode&&camIsThermal(camId))gimbalMeasureAt(camId,video,tapX,tapY);else gimbalFocusAt(camId,video,tapX,tapY);}
   }
   video.addEventListener('pointerup',endDrag);
   video.addEventListener('pointercancel',endDrag);
@@ -164,6 +164,7 @@ async function fetchGimbalStatus(){
     const r=await fetch(edgeUrl(`get_gimbal_status&camera_id=${selectedCamId}`));
     if(!r.ok)return;
     const st=await r.json();
+    showCameraInfo(selectedCamId,st);
     if(st.zoom!=null&&!gimbalZoomUserActive){
       document.getElementById('gimbal-zoom-slider').value=st.zoom;
       document.getElementById('gimbal-zoom-readout').textContent=parseFloat(st.zoom).toFixed(1)+'x';
@@ -228,4 +229,82 @@ async function fetchGimbalPresets(){
       </div>`;
     }).join('');
   }catch(e){}
+}
+
+// ── CAMERA MODEL AND THERMAL (ZT6 / ZT30) ──
+// The remote asks the camera what it is and reports model, zoom range and (thermal cameras)
+// the hottest/coldest temperature of the picture with its readout. The zoom slider follows
+// the camera's real range: a ZT6 zooms 6x digitally, a ZR10 30x.
+let camInfo={};          // camera id -> {model, zoom_max, thermal}
+let tempMode=false;      // tap on the video measures temperature instead of focusing
+function camIsThermal(camId){return !!(camInfo[camId]&&camInfo[camId].thermal);}
+function showCameraInfo(camId,st){
+  if(st.model!==undefined||st.zoom_max!==undefined)camInfo[camId]={model:st.model,zoom_max:st.zoom_max,thermal:!!st.thermal};
+  const info=camInfo[camId];
+  const slider=document.getElementById('gimbal-zoom-slider');
+  const max=(info&&Number(info.zoom_max))||30;
+  if(slider&&String(slider.max)!==String(max)){slider.max=max;if(Number(slider.value)>max)slider.value=max;}
+  const line=document.getElementById('gimbal-camera-info');
+  if(line)line.textContent=info?`Camera: ${info.model||'unknown model'} · zoom up to ${max}x`:'';
+  const thermal=camIsThermal(camId);
+  const sec=document.getElementById('thermal-section');
+  if(sec)sec.style.display=thermal?'block':'none';
+  if(!thermal&&tempMode)toggleTempMode();
+  const scene=document.getElementById('thermal-scene');
+  if(scene)scene.textContent=(thermal&&st.scene_max!=null&&st.scene_min!=null)
+    ?`Hottest ${Number(st.scene_max).toFixed(1)} °C · Coldest ${Number(st.scene_min).toFixed(1)} °C`:'';
+}
+function toggleTempMode(){
+  tempMode=!tempMode;
+  document.getElementById('temp-mode-track').classList.toggle('on',tempMode);
+  document.getElementById('tap-hint').textContent=tempMode?'Tap the video to read the temperature there':'Tap the video to focus on that point';
+}
+async function setThermalView(name){
+  if(!currentIP||!currentKey||!selectedCamId){alert('Select a camera first.');return;}
+  try{
+    await fetch(edgeUrl(`gimbal_set_image_type`),{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({camera_id:selectedCamId,image_type:name})});
+  }catch(e){}
+}
+function tempMarker(wrap,x,y,text){
+  const m=document.createElement('div');
+  m.style.cssText='position:absolute;z-index:62;pointer-events:none;transform:translate(-50%,-120%);'+
+    'background:rgba(0,0,0,.75);color:#fff;font:600 13px JetBrains Mono,monospace;padding:3px 7px;border-radius:6px;white-space:nowrap;';
+  m.style.left=x+'px';m.style.top=y+'px';m.textContent=text;
+  const dot=document.createElement('div');
+  dot.style.cssText='position:absolute;z-index:62;pointer-events:none;width:10px;height:10px;margin:-5px 0 0 -5px;border:2px solid #fff;border-radius:50%;';
+  dot.style.left=x+'px';dot.style.top=y+'px';
+  wrap.appendChild(dot);wrap.appendChild(m);
+  setTimeout(()=>{m.remove();dot.remove();},10000);
+  return m;
+}
+async function gimbalMeasureAt(camId,video,cssX,cssY){
+  if(!currentIP||!currentKey||camId!==selectedCamId)return;
+  const vw=video.videoWidth||1920, vh=video.videoHeight||1080;
+  const rect=video.getBoundingClientRect();
+  // same letterbox mapping as focus: the point as a fraction of the actual picture
+  const scale=Math.min(rect.width/vw,rect.height/vh);
+  const offX=(rect.width-vw*scale)/2, offY=(rect.height-vh*scale)/2;
+  const nx=(cssX-offX)/(vw*scale), ny=(cssY-offY)/(vh*scale);
+  if(nx<0||ny<0||nx>1||ny>1)return;
+  const marker=tempMarker(video.parentElement,cssX,cssY,'measuring…');
+  const last=document.getElementById('thermal-last');
+  try{
+    const r=await fetch(edgeUrl(`gimbal_measure_temp`),{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({camera_id:camId,x:nx,y:ny})});
+    if(!r.ok){marker.textContent='no reading';return;}
+    const req=(await r.json()).request_id;
+    const until=Date.now()+5000;
+    while(Date.now()<until){
+      await new Promise(res=>setTimeout(res,300));
+      const t=await fetch(edgeUrl(`get_temperature&camera_id=${camId}`)).then(x=>x.json()).catch(()=>({}));
+      if(t.request_id===req){
+        const text=t.ok&&t.temp!=null?`${Number(t.temp).toFixed(1)} °C`:'no reading';
+        marker.textContent=text;
+        if(last)last.textContent=t.ok?`Last reading: ${text}`:'The camera gave no reading (is the main picture Thermal?)';
+        return;
+      }
+    }
+    marker.textContent='no reading';
+  }catch(e){marker.textContent='no reading';}
 }

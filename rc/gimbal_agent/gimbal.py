@@ -80,6 +80,7 @@ class Gimbal:
         self.ever_answered = False
         self.link_tried_at = None
         self.on_link = False                # traffic tied to the drone link (see bind_to_drone_link)
+        self.model = None                   # (name, zoom_max, thermal) once the camera says what it is
 
     @property
     def reachable(self):
@@ -95,6 +96,7 @@ class Gimbal:
         self.silent += 1
         if self.silent == SILENT_BEFORE_LINK:
             log.warning("[GIMBAL] camera not answering at %s:%s", *self.addr)
+            self.model = None               # it may come back as another camera (swapped on the drone)
         now = self.clock()
         if (self.silent >= SILENT_BEFORE_LINK and not self.on_link and self.link_binder
                 and (self.link_tried_at is None or now - self.link_tried_at >= LINK_RETRY_S)):
@@ -152,6 +154,45 @@ class Gimbal:
     def query_zoom(self):
         return siyi.decode_zoom(self._query(siyi.CURRENT_ZOOM))
 
+    def query_model(self):
+        """(name, zoom_max, thermal), asked once and remembered (None until the camera answers)."""
+        if self.model is None:
+            m = siyi.decode_model(self._query(siyi.HARDWARE_ID))
+            if m:
+                self.model = m
+                log.info("[GIMBAL] camera model %s (zoom up to %sx%s)", m[0] or "unknown", m[1],
+                         ", thermal" if m[2] else "")
+        return self.model
+
+    @property
+    def zoom_max(self):
+        return self.model[1] if self.model else 30.0
+
+    @property
+    def thermal(self):
+        return bool(self.model and self.model[2])
+
+    # ---------------------------------------------------------------- thermal (ZT6 / ZT30)
+    def measure_point(self, nx, ny):
+        """Temperature (C) at a point of the thermal picture given as 0..1 of its width and
+        height; None if the camera doesn't answer (or has no thermal camera)."""
+        w, h = siyi.THERMAL_SIZE
+        x = round(siyi.clamp(float(nx), 0.0, 1.0) * (w - 1))
+        y = round(siyi.clamp(float(ny), 0.0, 1.0) * (h - 1))
+        r = siyi.decode_temp_point(self._query(siyi.TEMP_AT_POINT, siyi.temp_point_payload(x, y, 1), timeout=0.6))
+        log.info("[THERMAL] point (%s,%s): %s", x, y, f"{r['temp']:.1f} C" if r else "no answer")
+        return r
+
+    def query_scene_temps(self):
+        """Hottest and coldest point of the whole thermal picture, or None."""
+        return siyi.decode_temp_full(self._query(siyi.TEMP_FULL_IMAGE, siyi.temp_full_payload(1), timeout=0.6))
+
+    def set_image_type(self, name):
+        """Main picture: "thermal", "wide" or "split" (ZT6/ZT30)."""
+        if name in siyi.IMAGE_TYPES:
+            self._send(siyi.SET_IMAGE_TYPE, siyi.image_type_payload(siyi.IMAGE_TYPES[name]))
+            log.info("[GIMBAL] main picture -> %s", name)
+
     # ---------------------------------------------------------------- commands
     def send_speed(self, yaw_speed, pitch_speed):
         self._send(siyi.GIMBAL_SPEED, siyi.speed_payload(yaw_speed, pitch_speed))
@@ -183,7 +224,8 @@ class Gimbal:
         self._send(siyi.SET_ATTITUDE, siyi.attitude_payload(yaw_deg, pitch_deg))
 
     def send_absolute_zoom(self, level):
-        self._send(siyi.ABSOLUTE_ZOOM, siyi.absolute_zoom_payload(level))
+        # never above what this camera can do: a ZT6 (6x digital) ignores a request for 10x
+        self._send(siyi.ABSOLUTE_ZOOM, siyi.absolute_zoom_payload(min(float(level), self.zoom_max)))
 
     def stop(self):
         """Stop moving and stop zooming."""

@@ -68,3 +68,21 @@ def test_reply_decoding():
     assert siyi.decode_attitude(b"\x00\x01") is None
     assert siyi.decode_zoom(bytes([4, 5])) == 4.5
     assert siyi.decode_zoom_ack((45).to_bytes(2, "little")) == 4.5
+
+
+# ---------------------------------------------------------------- camera models and thermal (ZT6/ZT30)
+def test_models_from_the_hardware_id():
+    assert siyi.decode_model(b"83abc") == ("ZT6", 6.0, True)
+    assert siyi.decode_model(b"6Bxyz") == ("ZR10", 30.0, False)
+    assert siyi.decode_model(b"6bxyz") == ("ZR10", 30.0, False)          # case doesn't matter
+    assert siyi.decode_model(b"99") == (None, 30.0, False) and siyi.decode_model(b"8") is None
+
+
+def test_thermal_payloads_and_replies():
+    assert siyi.temp_point_payload(320, 256, 1) == siyi.u16(320) + siyi.u16(256) + bytes([1])
+    assert siyi.temp_full_payload(1) == bytes([1]) and siyi.image_type_payload(8) == bytes([8])
+    assert siyi.decode_temp_point(siyi.i16(3655) + siyi.u16(320) + siyi.u16(256)) == {"temp": 36.55, "x": 320, "y": 256}
+    assert siyi.decode_temp_point(siyi.i16(-512) + siyi.u16(1) + siyi.u16(2))["temp"] == -5.12   # below zero
+    full = siyi.i16(5230) + siyi.i16(1810) + siyi.u16(10) + siyi.u16(20) + siyi.u16(30) + siyi.u16(40)
+    assert siyi.decode_temp_full(full) == {"max": 52.3, "min": 18.1, "max_x": 10, "max_y": 20, "min_x": 30, "min_y": 40}
+    assert siyi.decode_temp_point(b"\x00") is None and siyi.decode_temp_full(b"\x00" * 11) is None

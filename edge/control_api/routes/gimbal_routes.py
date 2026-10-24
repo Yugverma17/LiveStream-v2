@@ -11,6 +11,8 @@ from fastapi import APIRouter, Depends
 
 from ..deps import DEFAULT_CAM, cam_of, clamp, error, json_body
 
+IMAGE_TYPES = ("thermal", "wide", "split")      # what the remote maps to SIYI image types
+
 
 def build(store, live):
     r = APIRouter()
@@ -102,12 +104,51 @@ def build(store, live):
     def get_gimbal_presets(camera_id: str = DEFAULT_CAM):
         return store.presets(camera_id)
 
+    # ---------------------------------------------------------------- thermal (ZT6 / ZT30)
+    @r.post("/gimbal_measure_temp")
+    def gimbal_measure_temp(data=Depends(json_body)):
+        """Website: temperature at a point of the picture, x/y as 0..1 of its width/height.
+        The remote measures it and answers through /report_temperature."""
+        data = data or {}
+        try:
+            x, y = float(data.get("x")), float(data.get("y"))
+        except (TypeError, ValueError):
+            error(400, "x and y: 0..1")
+        if not (0.0 <= x <= 1.0 and 0.0 <= y <= 1.0):
+            error(400, "x and y: 0..1")
+        request_id = int(time.time() * 1000)
+        live.set_one_shot("measure_temp", cam_of(data), {"x": x, "y": y, "request_id": request_id})
+        return {"status": "ok", "request_id": request_id}
+
+    @r.post("/report_temperature")
+    def report_temperature(data=Depends(json_body)):
+        data = data or {}
+        result = {k: data.get(k) for k in ("ok", "temp", "x", "y", "nx", "ny", "request_id")}
+        with live.lock:
+            live.temps[cam_of(data)] = {**result, "ts": time.time()}
+        return {"status": "ok"}
+
+    @r.get("/get_temperature")
+    def get_temperature(camera_id: str = DEFAULT_CAM):
+        with live.lock:
+            return dict(live.temps.get(camera_id) or {})
+
+    @r.post("/gimbal_set_image_type")
+    def gimbal_set_image_type(data=Depends(json_body)):
+        """Main picture on a ZT6/ZT30: thermal, wide or split."""
+        data = data or {}
+        if data.get("image_type") not in IMAGE_TYPES:
+            error(400, f"image_type: {', '.join(IMAGE_TYPES)}")
+        live.set_one_shot("image_type", cam_of(data), data["image_type"])
+        return {"status": "ok"}
+
     # ---------------------------------------------------------------- readout
     @r.post("/report_gimbal_status")
     def report_gimbal_status(data=Depends(json_body)):
         data = data or {}
         entry = {"ts": time.time()}
-        for k in ("yaw", "pitch", "zoom"):
+        # angle and zoom; what the camera is; on thermal cameras the picture's hottest/coldest
+        for k in ("yaw", "pitch", "zoom", "model", "zoom_max", "thermal", "scene_max", "scene_min"):
             if k in data:
                 entry[k] = data[k]
         cam = cam_of(data)
@@ -127,7 +168,8 @@ def build(store, live):
             live.remote_seen[camera_id] = time.time()     # "remote connected" status light
             cmd = dict(live.gimbal_cmds.get(camera_id, {"pan": 0, "tilt": 0, "zoom": 0, "ts": 0}))
             cmd["center"] = live.one_shot["center"].pop(camera_id, False)
-            for kind in ("focus", "zoom_target", "attitude_target", "save_preset_request"):
+            for kind in ("focus", "zoom_target", "attitude_target", "save_preset_request", "measure_temp",
+                         "image_type"):
                 cmd[kind] = live.one_shot[kind].pop(camera_id, None)
             cmd["follow"] = live.follow_cmds.get(camera_id)   # the remote arbitrates
             # this server's clock: the "ts" values above are on it, so the remote judges how old a

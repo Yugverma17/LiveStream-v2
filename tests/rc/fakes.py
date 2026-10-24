@@ -25,10 +25,27 @@ class FakeSocket:
 
 
 class FakeGimbal:
-    def __init__(self, attitude=None, zoom=None):
+    def __init__(self, attitude=None, zoom=None, model=None, temp=None, scene=None):
         self.calls = []
         self.attitude = attitude
         self.zoom = zoom
+        self.model = model                  # (name, zoom_max, thermal) or None
+        self.temp, self.scene = temp, scene
+
+    def query_model(self):
+        self.calls.append(("query_model",))
+        return self.model
+
+    def measure_point(self, nx, ny):
+        self.calls.append(("measure_point", nx, ny))
+        return None if self.temp is None else {"temp": self.temp, "x": 1, "y": 2}
+
+    def query_scene_temps(self):
+        self.calls.append(("query_scene_temps",))
+        return self.scene
+
+    def set_image_type(self, name):
+        self.calls.append(("set_image_type", name))
 
     def __getattr__(self, name):
         if name.startswith("send_") or name == "stop":
@@ -64,6 +81,9 @@ class FakeApi:
 
     def report_status(self, **kw):
         self.status.append(kw)
+
+    def report_temperature(self, result):
+        self.temps = getattr(self, "temps", []) + [result]
 
     def report_preset_saved(self, *a):
         self.presets.append(a)

@@ -285,3 +285,28 @@ def test_gimbal_poll_carries_the_servers_clock(client):
     post(client, "set_gimbal_cmd", {"camera_id": "cam_drone", "pan": 20})
     c = get(client, "get_gimbal_cmd", camera_id="cam_drone").json()
     assert abs(c["now"] - _t.time()) < 5 and 0 <= c["now"] - c["ts"] < 5
+
+
+# ---------------------------------------------------------------- thermal (ZT6/ZT30)
+def test_measure_temperature_round_trip(client):
+    assert post(client, "gimbal_measure_temp", {"camera_id": "cam_drone", "x": 1.5, "y": 0.2}).status_code == 400
+    assert post(client, "gimbal_measure_temp", {"camera_id": "cam_drone", "x": "a"}).status_code == 400
+    rid = post(client, "gimbal_measure_temp", {"camera_id": "cam_drone", "x": 0.25, "y": 0.5}).json()["request_id"]
+    c = get(client, "get_gimbal_cmd", camera_id="cam_drone").json()
+    assert c["measure_temp"] == {"x": 0.25, "y": 0.5, "request_id": rid}
+    assert get(client, "get_gimbal_cmd", camera_id="cam_drone").json()["measure_temp"] is None   # once
+    post(client, "report_temperature", {"camera_id": "cam_drone", "ok": True, "temp": 36.55, "x": 160, "y": 256,
+                                        "nx": 0.25, "ny": 0.5, "request_id": rid, "junk": "x"})
+    t = get(client, "get_temperature", camera_id="cam_drone").json()
+    assert t["temp"] == 36.55 and t["request_id"] == rid and "junk" not in t
+    assert get(client, "get_temperature", camera_id="cam_drone2").json() == {}
+
+
+def test_view_switch_and_camera_readout(client):
+    assert post(client, "gimbal_set_image_type", {"camera_id": "cam_drone", "image_type": "x"}).status_code == 400
+    post(client, "gimbal_set_image_type", {"camera_id": "cam_drone", "image_type": "thermal"})
+    assert get(client, "get_gimbal_cmd", camera_id="cam_drone").json()["image_type"] == "thermal"
+    post(client, "report_gimbal_status", {"camera_id": "cam_drone", "zoom": 2.0, "model": "ZT6", "zoom_max": 6.0,
+                                          "thermal": True, "scene_max": 52.3, "scene_min": 18.1})
+    st = get(client, "get_gimbal_status", camera_id="cam_drone").json()
+    assert (st["model"], st["zoom_max"], st["thermal"], st["scene_max"]) == ("ZT6", 6.0, True, 52.3)

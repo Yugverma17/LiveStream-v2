@@ -140,3 +140,36 @@ def test_older_servers_without_now_use_the_remotes_clock_as_before():
     b, g, _ = make(cmd(pan=30, ts=NOW - 2))
     b.step(NOW)
     assert speeds(g) == [(0, 0)]
+
+
+# ---------------------------------------------------------------- thermal requests and readout
+def test_measure_request_is_answered_with_its_request_id():
+    g = FakeGimbal(temp=36.5)
+    a = FakeApi([cmd(measure_temp={"x": 0.25, "y": 0.75, "request_id": 7}, image_type="thermal")])
+    Bridge(g, FakeLink(a)).step(NOW)
+    assert ("measure_point", 0.25, 0.75) in g.calls and ("set_image_type", "thermal") in g.calls
+    assert a.temps == [{"temp": 36.5, "x": 1, "y": 2, "ok": True, "nx": 0.25, "ny": 0.75, "request_id": 7}]
+
+
+def test_no_reading_is_reported_too():
+    g = FakeGimbal(temp=None)
+    a = FakeApi([cmd(measure_temp={"x": 0.5, "y": 0.5, "request_id": 9})])
+    Bridge(g, FakeLink(a)).step(NOW)
+    assert a.temps[0]["ok"] is False and a.temps[0]["request_id"] == 9
+
+
+def test_readout_reports_model_and_thermal_scene_every_second_readout():
+    g = FakeGimbal(attitude={"yaw": 1.0, "pitch": 2.0, "roll": 0}, zoom=2.0, model=("ZT6", 6.0, True),
+                   scene={"max": 52.3, "min": 18.1})
+    a = FakeApi([cmd(), cmd(), cmd()])
+    b = Bridge(g, FakeLink(a))
+    b.step(NOW)
+    b.step(NOW + 1.0)
+    assert a.status[0] == {"yaw": 1.0, "pitch": 2.0, "zoom": 2.0, "model": "ZT6", "zoom_max": 6.0, "thermal": True}
+    assert a.status[1]["scene_max"] == 52.3 and a.status[1]["scene_min"] == 18.1
+    zr10 = FakeGimbal(attitude={"yaw": 0, "pitch": 0, "roll": 0}, zoom=1.0, model=("ZR10", 30.0, False))
+    a2 = FakeApi([cmd(), cmd()])
+    b2 = Bridge(zr10, FakeLink(a2))
+    b2.step(NOW)
+    b2.step(NOW + 1.0)
+    assert not zr10.named("query_scene_temps") and a2.status[0]["model"] == "ZR10"   # no thermal queries

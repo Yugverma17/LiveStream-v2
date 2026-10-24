@@ -35,9 +35,16 @@ class EdgeApi:
         except Exception:
             pass
 
-    def report_status(self, yaw=None, pitch=None, zoom=None):
+    def report_status(self, yaw=None, pitch=None, zoom=None, **extra):
+        """Angle and zoom, plus what the camera is (model, zoom_max, thermal) and, on thermal
+        cameras, the hottest/coldest temperature of the picture."""
         body = {k: v for k, v in (("yaw", yaw), ("pitch", pitch), ("zoom", zoom)) if v is not None}
+        body.update({k: v for k, v in extra.items() if v is not None})
         self._post("report_gimbal_status", body)
+
+    def report_temperature(self, result):
+        """The answer to a "measure here" request from the portal (ok False: no answer)."""
+        self._post("report_temperature", result)
 
     def report_preset_saved(self, preset_id, name, yaw, pitch):
         self._post("gimbal_save_preset", {"preset_id": preset_id, "name": name, "yaw": yaw, "pitch": pitch})

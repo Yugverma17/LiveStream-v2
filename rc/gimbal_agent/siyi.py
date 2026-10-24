@@ -19,6 +19,7 @@ CTRL = 0x01
 MIN_PACKET = 10                      # header 2 + ctrl 1 + len 2 + seq 2 + cmd 1 + crc 2
 
 # Command ids, as in SIYI's protocol document
+HARDWARE_ID = 0x02
 AUTO_FOCUS = 0x04
 MANUAL_ZOOM = 0x05
 GIMBAL_SPEED = 0x07
@@ -26,7 +27,27 @@ CENTER = 0x08
 ACQUIRE_ATTITUDE = 0x0D
 SET_ATTITUDE = 0x0E
 ABSOLUTE_ZOOM = 0x0F
+SET_IMAGE_TYPE = 0x11                # which camera is the main picture (ZT6/ZT30)
+TEMP_AT_POINT = 0x12                 # thermal: temperature of one point (ZT6/ZT30)
+TEMP_FULL_IMAGE = 0x14               # thermal: hottest/coldest point of the picture (ZT6/ZT30)
 CURRENT_ZOOM = 0x18
+
+# Camera models by the first two bytes of the HARDWARE_ID reply (the same table ArduPilot
+# uses): name, highest zoom multiple, has a thermal camera. ZT6/A8/A2 zoom only digitally
+# (6x); ZR10/ZR30/ZT30 are 30x hybrid. Asking a 6x camera for more than 6x does nothing.
+MODELS = {
+    b"6B": ("ZR10", 30.0, False),
+    b"78": ("ZR30", 30.0, False),
+    b"7A": ("ZT30", 30.0, True),
+    b"83": ("ZT6", 6.0, True),
+    b"73": ("A8 mini", 6.0, False),
+    b"75": ("A2 mini", 6.0, False),
+}
+THERMAL_SIZE = (640, 512)           # ZT6/ZT30 thermal sensor: point coordinates are in these pixels
+# 0x11 image types a portal may ask for (main picture / small picture), for ZT6/ZT30
+IMAGE_TYPES = {"split": 1,           # main: wide angle + thermal side by side, sub: zoom
+               "wide": 5,            # main: wide angle, sub: thermal
+               "thermal": 8}         # main: thermal, sub: wide angle
 
 
 def _make_crc_table(poly=0x1021):
@@ -134,7 +155,43 @@ def absolute_zoom_payload(level) -> bytes:
     return bytes([whole, tenths])
 
 
+def image_type_payload(image_type) -> bytes:
+    return bytes([clamp(int(image_type), 0, 8)])
+
+
+def temp_point_payload(x, y, flag=1) -> bytes:
+    """Point temperature: x, y in thermal pixels; flag 0 off, 1 once, 2 continuous (5 Hz)."""
+    return u16(x) + u16(y) + bytes([clamp(int(flag), 0, 2)])
+
+
+def temp_full_payload(flag=1) -> bytes:
+    return bytes([clamp(int(flag), 0, 2)])
+
+
 # ---------------------------------------------------------------- reply decoding
+def decode_model(data: bytes):
+    """(name, zoom_max, thermal) for a HARDWARE_ID reply; unknown models -> (None, 30.0, False)."""
+    if not data or len(data) < 2:
+        return None
+    return MODELS.get(bytes(data[:2]).upper(), (None, 30.0, False))
+
+
+def decode_temp_point(data: bytes):
+    """{"temp" (C), "x", "y"} or None."""
+    if not data or len(data) < 6:
+        return None
+    return {"temp": read_i16(data[0:2]) / 100.0,
+            "x": int.from_bytes(data[2:4], "little"), "y": int.from_bytes(data[4:6], "little")}
+
+
+def decode_temp_full(data: bytes):
+    """Hottest and coldest point of the thermal picture: {"max","min" (C), "max_x".."min_y"}."""
+    if not data or len(data) < 12:
+        return None
+    u = lambda i: int.from_bytes(data[i:i + 2], "little")
+    return {"max": read_i16(data[0:2]) / 100.0, "min": read_i16(data[2:4]) / 100.0,
+            "max_x": u(4), "max_y": u(6), "min_x": u(8), "min_y": u(10)}
+
 def decode_attitude(data: bytes):
     """{"yaw","pitch","roll"} in degrees, or None if too short."""
     if not data or len(data) < 6:
