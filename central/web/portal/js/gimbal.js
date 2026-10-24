@@ -138,13 +138,16 @@ async function gimbalAutoFocus(){
 // ── ZOOM SLIDER ──
 let gimbalZoomSlideTimer=null;
 let gimbalZoomUserActive=false;
+function zoomMax(){const i=camInfo[selectedCamId];return (i&&Number(i.zoom_max))||30;}
 function onGimbalZoomSlide(val){
-  document.getElementById('gimbal-zoom-readout').textContent=parseFloat(val).toFixed(1)+'x';
+  val=Math.min(parseFloat(val),zoomMax());
+  document.getElementById('gimbal-zoom-readout').textContent=val.toFixed(1)+'x';
   gimbalZoomUserActive=true;
   if(gimbalZoomSlideTimer)clearTimeout(gimbalZoomSlideTimer);
   gimbalZoomSlideTimer=setTimeout(()=>sendGimbalZoomTarget(val),150);
 }
 function onGimbalZoomCommit(val){
+  val=Math.min(parseFloat(val),zoomMax());
   if(gimbalZoomSlideTimer)clearTimeout(gimbalZoomSlideTimer);
   sendGimbalZoomTarget(val);
   setTimeout(()=>{gimbalZoomUserActive=false;},1000);
@@ -166,8 +169,9 @@ async function fetchGimbalStatus(){
     const st=await r.json();
     showCameraInfo(selectedCamId,st);
     if(st.zoom!=null&&!gimbalZoomUserActive){
-      document.getElementById('gimbal-zoom-slider').value=st.zoom;
-      document.getElementById('gimbal-zoom-readout').textContent=parseFloat(st.zoom).toFixed(1)+'x';
+      const z=Math.min(parseFloat(st.zoom),zoomMax());
+      document.getElementById('gimbal-zoom-slider').value=z;
+      document.getElementById('gimbal-zoom-readout').textContent=z.toFixed(1)+'x';
     }
   }catch(e){}
 }
@@ -263,7 +267,12 @@ function showCameraInfo(camId,st){
   if(camId!==selectedCamId)return;
   const slider=document.getElementById('gimbal-zoom-slider');
   const max=(info&&Number(info.zoom_max))||30;
-  if(slider&&String(slider.max)!==String(max)){slider.max=max;if(Number(slider.value)>max)slider.value=max;}
+  if(slider){
+    if(String(slider.max)!==String(max))slider.max=max;
+    if(Number(slider.value)>max)slider.value=max;
+    const ro=document.getElementById('gimbal-zoom-readout');
+    if(ro&&parseFloat(ro.textContent)>max)ro.textContent=max.toFixed(1)+'x';
+  }
   const line=document.getElementById('gimbal-camera-info');
   if(line)line.textContent=info?`Camera: ${info.model||'unknown model'} · zoom up to ${max}x`:'';
   const thermal=camIsThermal(camId);
