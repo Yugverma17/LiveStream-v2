@@ -321,3 +321,70 @@ def test_video_against_mediamtx(tmp_path):
     finally:
         for p in procs:
             p.kill()
+
+
+# ---------------------------------------------------------------------- H.265 camera (ZT6)
+class FakeCamUdp:
+    """The SIYI camera's UDP side: answers codec questions; H.265 until told otherwise."""
+
+    def __init__(self, accept=True):
+        self.enc, self.accept, self.sent = 2, accept, []
+        self.reply = None
+
+    def settimeout(self, t):
+        pass
+
+    def sendto(self, data, addr):
+        from rc.gimbal_agent import siyi
+        cmd, payload = siyi.parse_packet(data)
+        self.sent.append((cmd, payload))
+        if cmd == 0x20:
+            body = bytes([1, self.enc]) + struct.pack("<HHH", 1920, 1080, 4000) + bytes([30])
+        else:
+            if self.accept:
+                self.enc = payload[1]
+            body = bytes([1, 1 if self.accept else 0])
+        self.reply = siyi.build_packet(cmd, body, 0)
+
+    def recvfrom(self, n):
+        if self.reply is None:
+            raise socket.timeout()
+        r, self.reply = self.reply, None
+        return r, ("192.168.144.25", 37260)
+
+    def close(self):
+        pass
+
+
+def test_h265_camera_is_switched_to_h264_keeping_its_size_at_a_mobile_bitrate():
+    from rc.gimbal_agent.camera_codec import CameraCodec, switch_to_h264
+    cam = FakeCamUdp()
+    codec = CameraCodec(sock_factory=lambda: cam, link_binder=None)
+    assert codec.query()["codec"] == "H.265"
+    assert switch_to_h264(codec) == "switched the camera to H.264"
+    assert cam.sent[-1] == (0x21, bytes([1, 1]) + struct.pack("<HHH", 1920, 1080, 3000) + bytes(1))
+    assert switch_to_h264(codec) == "the camera already sends H.264"
+    refusing = FakeCamUdp(accept=False)
+    assert "refused" in switch_to_h264(CameraCodec(sock_factory=lambda: refusing, link_binder=None))
+
+
+def test_sender_asks_an_h265_camera_to_switch_then_streams():
+    calls = []
+
+    class H265Then264(FakeCam):
+        def open(self):
+            if not calls:
+                raise rtsp.UnsupportedCodec("the camera sends H265")
+            return self
+
+    FakePub.made = []
+    d = Targets(Server("http://1.1.1.1:5000", "k", "central", A))
+    v = video.VideoSender(d, camera_urls=["rtsp://cam/video1"], rtsp_factory=H265Then264, rtmp_factory=FakePub,
+                          connectors=[None], fix_codec=lambda: calls.append(1) or "switched the camera to H.264")
+    v._stop.wait = lambda t: v._stop.is_set()                # no real waiting in the test
+    v.start()
+    try:
+        assert wait_for(lambda: FakePub.made and len(FakePub.made[0].sent) > 2)
+        assert calls == [1]
+    finally:
+        v.stop()

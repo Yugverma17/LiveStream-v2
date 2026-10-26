@@ -25,6 +25,7 @@ import socket
 import threading
 import time
 
+from .camera_codec import CameraCodec, switch_to_h264
 from .gimbal import bind_to_drone_link
 from .rtmp import RtmpError, RtmpPublisher
 from .rtsp import RtspClient, RtspError, UnsupportedCodec, picture_size
@@ -96,13 +97,17 @@ def _camera_connect_over_link(host, port, timeout):
 class VideoSender:
     def __init__(self, discovery, camera_urls=None, rtsp_factory=RtspClient, rtmp_factory=RtmpPublisher,
                  connectors=(_camera_connect_direct, _camera_connect_over_link), clock=time.monotonic,
-                 check_every_s=CHECK_EVERY_S):
+                 check_every_s=CHECK_EVERY_S, fix_codec=None):
         self.discovery = discovery
         self.camera_urls = list(camera_urls or CAMERA_URLS)
         self.rtsp_factory, self.rtmp_factory = rtsp_factory, rtmp_factory
         self.connectors = list(connectors)
         self.clock = clock
         self.check_every_s = check_every_s
+        # a camera sending H.265 is asked to send H.264 (the ZT6 has no such setting in the SIYI app)
+        self.fix_codec = fix_codec or (lambda: switch_to_h264(CameraCodec()))
+        self._codec_tried_at = None
+        self._codec_result = ""
         self.queue = FrameQueue()
         self._stop = threading.Event()
         self._wake = threading.Event()
@@ -241,7 +246,18 @@ class VideoSender:
                 self.queue.put(frame)
             except UnsupportedCodec as e:
                 self._close_camera()
-                self._set("error", f"{e}")
+                now = self.clock()
+                if self._codec_tried_at is None or now - self._codec_tried_at >= 60.0:
+                    self._codec_tried_at = now
+                    self._set("error", "the camera sends H.265 - asking it to switch to H.264...")
+                    try:
+                        self._codec_result = self.fix_codec()
+                    except Exception as ex:
+                        self._codec_result = f"codec switch failed: {ex}"
+                    log.info("[VIDEO] %s", self._codec_result)
+                    self._stop.wait(3.0)
+                    continue
+                self._set("error", f"{e} ({self._codec_result})" if self._codec_result else f"{e}")
                 self._stop.wait(RETRY_S[-1])
             except (RtspError, OSError) as e:
                 self._close_camera()
