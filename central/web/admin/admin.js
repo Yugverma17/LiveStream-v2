@@ -781,7 +781,7 @@ async function showDeviceLog(id) {
 function setVideoSource(cid, camId, sel) {
   const to = sel.value;
   const msg = to === 'remote'
-    ? "Send this drone's video from its MK15 remote? The laptop stops streaming within about 30 s."
+    ? "Send this drone's video from its MK15 remote?\n\nClose OBS on this drone's laptop first: laptops with the older launcher keep streaming and would fight the MK15 for the video."
     : "Send this drone's video from the laptop (OBS) again? The MK15 stops sending within about 30 s; then start the launcher.";
   if (!confirm(msg)) { sel.value = to === 'remote' ? 'laptop' : 'remote'; return; }
   act(() => api(`/clients/${enc(cid)}/cameras/${enc(camId)}/video-source`, 'POST', {source: to}),

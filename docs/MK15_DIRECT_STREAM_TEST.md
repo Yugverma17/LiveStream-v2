@@ -44,6 +44,34 @@ What it does about blurry / pausing video:
   (ZT6, ZT30); directly, then tied to the drone link like the gimbal. Override with
   `camera_rtsp` in agent.json if needed.
 
+Field-tested 2026-10-26 on bard Drone 2 (ZT6, Wi-Fi): 30 fps, 0.8-1.6 Mbps, no skipped
+frames, Main / Thermal / Both switches fine. The ZT6 sends H.265 by default and its SIYI app
+page has no codec option: the MK15 switches it to H.264 itself (SIYI SDK 0x20/0x21, the
+camera confirms).
+
+What else it copes with, each tested against two real mediamtx 1.9 + ffmpeg
+(`tests/rc/test_video_field.py`; run with AGROCAST_MEDIAMTX and AGROCAST_FFMPEG set):
+
+| Goes wrong | What happens |
+|---|---|
+| Camera / drone switched off or rebooted | "no camera picture"; sending resumes by itself when it is back |
+| Server stopped, restarted or given a new IP | retries in 2-10 s, asks central again; resumes by itself |
+| Picture changes (Main / Thermal / Both, other size) | a fresh stream on the server, about 1 s gap |
+| Camera sends H.265 (now or after a view switch) | asks the camera for H.264, then carries on |
+| Upload slower than the camera's bitrate | skips to the next keyframe, never more than 1.5 s behind; logged as "skipped N frames" |
+| Wrong / changed publish password | "the server refused the video"; resumes when discovery gives the right one |
+| Camera with B-frames | decode/display times kept apart (one glitch when first seen) |
+| Wi-Fi takes the camera's traffic | camera connection tied to the drone link (as the gimbal) |
+| Another sender (older launcher's OBS) on the same drone | MK15 says "another sender keeps taking this drone's stream - close OBS" |
+
+Known limits:
+- Laptops still have the launcher from before the switch: it stops OBS only when it starts
+  while the drone is set to MK15, not when switched mid-stream. Close OBS before switching.
+  A rebuilt launcher.exe (this branch's launcher code) fixes it.
+- RTMP over TCP: on a very weak mobile link the stream may stall and reconnect; SRT would
+  help (not enabled on the servers yet).
+- Not yet tried: a ZR10 camera, a long flight on mobile data, MK15 heat and battery.
+
 The Termux test below is still useful to diagnose a camera or network problem by hand.
 
 Part 1 is a hand test with Termux and ffmpeg, no code changes.

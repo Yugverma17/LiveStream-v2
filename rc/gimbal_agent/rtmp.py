@@ -120,9 +120,10 @@ def avc_sequence_header(sps, pps):
     return b"\x17\x00\x00\x00\x00" + record
 
 
-def avc_frame(nals, key):
+def avc_frame(nals, key, cts=0):
+    """cts: display time minus decode time (ms), only non-zero with B-frames."""
     body = b"".join(struct.pack(">I", len(n)) + n for n in nals)
-    return bytes([0x17 if key else 0x27, 1, 0, 0, 0]) + body
+    return bytes([0x17 if key else 0x27, 1]) + (int(cts) & 0xFFFFFF).to_bytes(3, "big") + body
 
 
 # ---------------------------------------------------------------------- chunk stream
@@ -345,8 +346,9 @@ class RtmpPublisher:
     def send_sequence_header(self, sps, pps, ts_ms):
         self._send(CSID_VIDEO, VIDEO, ts_ms, self.stream_id, avc_sequence_header(sps, pps))
 
-    def send_frame(self, nals, key, ts_ms):
-        self._send(CSID_VIDEO, VIDEO, ts_ms, self.stream_id, avc_frame(nals, key))
+    def send_frame(self, nals, key, ts_ms, cts=0):
+        """ts_ms: decode time; cts: display time minus decode time."""
+        self._send(CSID_VIDEO, VIDEO, ts_ms, self.stream_id, avc_frame(nals, key, cts))
 
     def poll(self):
         """Read whatever the server sent (answer pings, notice a closed connection)

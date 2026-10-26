@@ -204,7 +204,7 @@ class FakePub:
     def send_sequence_header(self, sps, pps, ts):
         self.sent.append(("seq",))
 
-    def send_frame(self, nals, key, ts):
+    def send_frame(self, nals, key, ts, cts=0):
         assert ts >= self.last_ts                                  # never backwards
         self.last_ts = ts
         self.sent.append(("frame", key))
@@ -424,3 +424,24 @@ def test_h265_arriving_in_an_h264_session_is_noticed():
             client.read_frame()
     finally:
         client.close()
+
+
+def test_timeline_without_and_with_b_frames_and_a_camera_restart():
+    t = video.Timeline()
+    assert [t.place(x) for x in (5000, 5033, 5066)] == [(0, 0), (33, 0), (66, 0)]     # plain: dts = pts
+    assert t.place(100) == (99, 0)                       # camera restarted its clock: carries on
+    b = video.Timeline()
+    out = [b.place(x) for x in (0, 100, 33, 66, 200, 133, 166)]          # I P B B P B B (decode order)
+    dts = [d for d, _ in out]
+    assert dts == sorted(dts) and len(set(dts)) == len(dts)              # decode time only counts up
+    shown = [d + c for d, c in out]
+    # once B-frames are known (after the first group), they are shown before their P-frame
+    assert shown[5] < shown[6] < shown[4]
+    assert all(c >= 0 for _, c in out)
+
+
+def test_a_laptop_fighting_over_the_stream_is_named_after_a_few_hang_ups():
+    v = video.VideoSender(Targets(None))
+    assert not v._kicked(0) and not v._kicked(30)
+    assert v._kicked(60)                                   # third hang-up within two minutes
+    assert not v._kicked(500)                              # long ago ones don't count

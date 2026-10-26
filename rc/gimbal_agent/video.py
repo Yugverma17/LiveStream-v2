@@ -76,6 +76,39 @@ class FrameQueue:
             self.need_key = True
 
 
+class Timeline:
+    """Camera frame times -> the server's decode time (only counts up) and display offset.
+
+    Without B-frames (the usual for these cameras) decode time = display time, offset 0.
+    With B-frames, frames arrive in decode order with display times that go back a little;
+    the decode clock then runs `reorder` ms behind the display clock. A jump back of more
+    than a second is the camera restarting its clock: the timeline just carries on."""
+
+    def __init__(self):
+        self.base = None
+        self.top = 0              # latest display time so far
+        self.reorder = 0
+        self.last_dts = -1
+        self.b_frames = False
+
+    def place(self, ts_ms):
+        if self.base is None:
+            self.base = ts_ms
+        t = ts_ms - self.base
+        if t < self.top - 1000:                           # camera clock restarted
+            self.base = ts_ms - self.top - 33
+            t = self.top + 33
+        if t < self.top:
+            if not self.b_frames:
+                log.info("[VIDEO] the camera uses B-frames: decode and display times kept apart")
+                self.b_frames = True
+            self.reorder = max(self.reorder, self.top - t)
+        self.top = max(self.top, t)
+        dts = max(self.last_dts + 1, t - self.reorder)
+        self.last_dts = dts
+        return dts, max(0, t + self.reorder - dts)
+
+
 def _size(sps):
     size = picture_size(sps) if sps else None
     return f"{size[0]}x{size[1]}" if size else "?"
@@ -120,7 +153,7 @@ class VideoSender:
         self.target = None            # discovery.Ingest, or None: don't send
         self.camera = None            # the open RtspClient
         self.camera_ok = None         # (url, connector) that worked last
-        self.sps = self.pps = None
+        self.params = None            # (sps, pps) of the camera's current picture, set in one step
         self.state, self.detail = "off", ""
         self.off_reason = "server"    # why not sending: "laptop" (control room) or "server" (none now)
         self.stats = {"frames_in": 0, "frames_out": 0, "bytes_out": 0}
@@ -247,7 +280,8 @@ class VideoSender:
                 frame = self.camera.read_frame()
                 fails = 0
                 self._codec_tried_at = None             # H.264 flowing: a later H.265 may be fixed at once
-                self.sps, self.pps = self.camera.sps, self.camera.pps
+                if self.camera.sps and self.camera.pps and self.params != (self.camera.sps, self.camera.pps):
+                    self.params = (self.camera.sps, self.camera.pps)
                 self.stats["frames_in"] += 1
                 self.queue.put(frame)
             except UnsupportedCodec as e:
@@ -285,7 +319,7 @@ class VideoSender:
     def _send_loop(self):
         pub, pub_target, fails = None, None, 0
         opened_at = 0.0
-        ts_base, ts_last = 0, 0       # server timestamps start at 0 and only count up
+        clock = Timeline()
         sent_params = None
         last_poll = last_stats = self.clock()
         bytes_mark = 0
@@ -306,13 +340,14 @@ class VideoSender:
                         pub.close()                     # no camera picture: don't hold the stream
                         pub, pub_target = None, None
                     continue
+                params = self.params
                 if pub is None:
-                    if not (self.sps and self.pps):
+                    if not params:
                         continue
                     self._set("connecting")
                     try:
                         pub = self.rtmp_factory(target.server, target.stream_key).open()
-                        size = picture_size(self.sps)
+                        size = picture_size(params[0])
                         pub.send_metadata(*(size or (None, None)))
                         log.info("[VIDEO] streaming to %s%s", pub.where,
                                  f" ({size[0]}x{size[1]})" if size else "")
@@ -327,29 +362,26 @@ class VideoSender:
                         continue
                     pub_target, sent_params, bytes_mark = target, None, 0
                     opened_at = self.clock()
-                    ts_base, ts_last = frame.ts_ms, 0
+                    clock = Timeline()
                     if not frame.key:
                         self.queue.restart()
                         continue
-                ts = frame.ts_ms - ts_base
-                if ts < ts_last:                                # the camera restarted its clock
-                    ts_base, ts = frame.ts_ms - ts_last - 33, ts_last + 33
-                ts_last = ts
-                if sent_params is not None and (self.sps, self.pps) != sent_params:
+                dts, cts = clock.place(frame.ts_ms)
+                if sent_params is not None and params != sent_params:
                     # the camera changed its picture (Main / Thermal / Both, other size): start a
                     # fresh stream on the server instead of changing it mid-way
                     log.info("[VIDEO] camera picture changed (%s -> %s) - reconnecting",
-                             _size(sent_params[0]), _size(self.sps))
+                             _size(sent_params[0]), _size(params[0]))
                     pub.close()
                     pub, pub_target = None, None
                     self.queue.restart()
                     continue
                 try:
                     if sent_params is None:
-                        pub.send_sequence_header(self.sps, self.pps, ts)
-                        sent_params = (self.sps, self.pps)
+                        pub.send_sequence_header(params[0], params[1], dts)
+                        sent_params = params
                     nals = [n for n in frame.nals if n[0] & 0x1F not in (7, 8)]
-                    pub.send_frame(nals, frame.key, ts)
+                    pub.send_frame(nals, frame.key, dts, cts)
                     self.stats["frames_out"] += 1
                     fails = 0
                     if self.state != "sending":
@@ -367,8 +399,13 @@ class VideoSender:
                 except (RtmpError, OSError) as e:
                     pub.close()
                     pub, pub_target = None, None
-                    if self.clock() - opened_at < 5.0:          # mediamtx checks the password, then hangs up
+                    now = self.clock()
+                    if now - opened_at < 5.0:                   # mediamtx checks the password, then hangs up
                         self._set("error", "the server refused the video (wrong password, or old address)")
+                    elif "closed the connection" in str(e) and self._kicked(now):
+                        # mediamtx gives the stream to the newest sender: someone else keeps taking it
+                        self._set("error", "another sender keeps taking this drone's stream - "
+                                           "close OBS on the laptop (video is set to come from the MK15)")
                     else:
                         self._set("error", f"connection to the server lost ({e})")
                     self.queue.restart()
@@ -377,6 +414,12 @@ class VideoSender:
         finally:
             if pub is not None:
                 pub.close()
+
+    def _kicked(self, now, window_s=120.0, times=3):
+        """The server hung up on a stream that was running: several times in a short while
+        means another publisher (an older launcher's OBS) is fighting over the stream."""
+        self._kicks = [t for t in getattr(self, "_kicks", []) if now - t < window_s] + [now]
+        return len(self._kicks) >= times
 
     def _failed(self, fails):
         if fails >= 2:
