@@ -76,6 +76,11 @@ class FrameQueue:
             self.need_key = True
 
 
+def _size(sps):
+    size = picture_size(sps) if sps else None
+    return f"{size[0]}x{size[1]}" if size else "?"
+
+
 def _camera_connect_direct(host, port, timeout):
     return socket.create_connection((host, port), timeout=min(timeout, 3.0))
 
@@ -241,6 +246,7 @@ class VideoSender:
                     self.queue.restart()
                 frame = self.camera.read_frame()
                 fails = 0
+                self._codec_tried_at = None             # H.264 flowing: a later H.265 may be fixed at once
                 self.sps, self.pps = self.camera.sps, self.camera.pps
                 self.stats["frames_in"] += 1
                 self.queue.put(frame)
@@ -329,8 +335,17 @@ class VideoSender:
                 if ts < ts_last:                                # the camera restarted its clock
                     ts_base, ts = frame.ts_ms - ts_last - 33, ts_last + 33
                 ts_last = ts
+                if sent_params is not None and (self.sps, self.pps) != sent_params:
+                    # the camera changed its picture (Main / Thermal / Both, other size): start a
+                    # fresh stream on the server instead of changing it mid-way
+                    log.info("[VIDEO] camera picture changed (%s -> %s) - reconnecting",
+                             _size(sent_params[0]), _size(self.sps))
+                    pub.close()
+                    pub, pub_target = None, None
+                    self.queue.restart()
+                    continue
                 try:
-                    if (self.sps, self.pps) != sent_params:
+                    if sent_params is None:
                         pub.send_sequence_header(self.sps, self.pps, ts)
                         sent_params = (self.sps, self.pps)
                     nals = [n for n in frame.nals if n[0] & 0x1F not in (7, 8)]

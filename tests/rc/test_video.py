@@ -388,3 +388,39 @@ def test_sender_asks_an_h265_camera_to_switch_then_streams():
         assert calls == [1]
     finally:
         v.stop()
+
+
+def test_view_switch_changes_the_picture_and_the_stream_starts_fresh_on_the_server():
+    SPS2 = bytes.fromhex("6764001facd9405005bb011000000300100000030320f1831960")   # another size
+
+    class Switching(FakeCam):
+        def read_frame(self):
+            f = super().read_frame()
+            if self.t > 700:
+                self.sps = SPS2                            # portal: Thermal -> Main
+            return f
+
+    FakePub.made = []
+    d = Targets(Server("http://1.1.1.1:5000", "k", "central", A))
+    v = video.VideoSender(d, camera_urls=["rtsp://cam/video1"], rtsp_factory=Switching, rtmp_factory=FakePub,
+                          connectors=[None]).start()
+    try:
+        assert wait_for(lambda: len(FakePub.made) == 2 and len(FakePub.made[1].sent) > 2)
+        assert ("closed",) in FakePub.made[0].sent
+        assert FakePub.made[1].sent[1] == ("seq",) and FakePub.made[1].sent[2] == ("frame", True)
+    finally:
+        v.stop()
+
+
+def test_h265_arriving_in_an_h264_session_is_noticed():
+    h265 = [bytes([0x40, 0x01]) + b"\x0c" * 20, bytes([0x42, 0x01]) + b"\x01" * 20, bytes([0x44, 0x01]) + b"\xc1" * 8]
+    pk = [rtp(1, 9000, stap(SPS, PPS))] + [rtp(2 + i, 9000, p, i == 2) for i, p in enumerate(fua(IDR, 200))]
+    pk += [rtp(5 + i, 12000, n, i == 2) for i, n in enumerate(h265)]
+    cam = CameraServer(pk)
+    client = rtsp.RtspClient(f"rtsp://127.0.0.1:{cam.port}/main.264").open()
+    try:
+        assert client.read_frame().key
+        with pytest.raises(rtsp.UnsupportedCodec, match="H.265"):
+            client.read_frame()
+    finally:
+        client.close()

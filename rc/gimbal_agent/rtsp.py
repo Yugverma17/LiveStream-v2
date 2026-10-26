@@ -77,6 +77,7 @@ class RtspClient:
         self._ts_last = None
         self._ts_ext = 0
         self.frames_dropped = 0
+        self._not_h264 = 0        # NAL types an H.264 camera never sends (an H.265 stream read as H.264)
 
     # ------------------------------------------------------------------ session
     def open(self):
@@ -276,7 +277,7 @@ class RtspClient:
 
     def _depacketize(self, p):
         kind = p[0] & 0x1F
-        if 1 <= kind <= 23:
+        if kind <= 23:                                    # (0: not H.264, see _nal)
             self._nal(p)
         elif kind == 24:                                  # STAP-A: several small NALs
             i = 1
@@ -298,6 +299,13 @@ class RtspClient:
 
     def _nal(self, nal):
         kind = nal[0] & 0x1F
+        if kind in (0, 2, 3, 4):
+            # H.265 NAL headers read as H.264 give these (VPS -> 0, SPS -> 2, PPS -> 4): the
+            # camera changed its encoding in the middle of the stream (e.g. a view switch)
+            self._not_h264 += 1
+            if self._not_h264 >= 3:
+                raise UnsupportedCodec("the camera switched to H.265")
+            return
         if kind == SPS:
             self.sps = bytes(nal)
         elif kind == PPS:
