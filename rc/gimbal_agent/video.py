@@ -263,6 +263,7 @@ class VideoSender:
     def _send_loop(self):
         pub, pub_target, fails = None, None, 0
         opened_at = 0.0
+        ts_base, ts_last = 0, 0       # server timestamps start at 0 and only count up
         sent_params = None
         last_poll = last_stats = self.clock()
         bytes_mark = 0
@@ -304,15 +305,20 @@ class VideoSender:
                         continue
                     pub_target, sent_params, bytes_mark = target, None, 0
                     opened_at = self.clock()
+                    ts_base, ts_last = frame.ts_ms, 0
                     if not frame.key:
                         self.queue.restart()
                         continue
+                ts = frame.ts_ms - ts_base
+                if ts < ts_last:                                # the camera restarted its clock
+                    ts_base, ts = frame.ts_ms - ts_last - 33, ts_last + 33
+                ts_last = ts
                 try:
                     if (self.sps, self.pps) != sent_params:
-                        pub.send_sequence_header(self.sps, self.pps, frame.ts_ms)
+                        pub.send_sequence_header(self.sps, self.pps, ts)
                         sent_params = (self.sps, self.pps)
                     nals = [n for n in frame.nals if n[0] & 0x1F not in (7, 8)]
-                    pub.send_frame(nals, frame.key, frame.ts_ms)
+                    pub.send_frame(nals, frame.key, ts)
                     self.stats["frames_out"] += 1
                     fails = 0
                     if self.state != "sending":

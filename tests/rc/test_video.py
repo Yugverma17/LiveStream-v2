@@ -192,7 +192,7 @@ class FakePub:
 
     def __init__(self, server, key):
         self.server, self.key, self.sent, self.bytes_sent = server, key, [], 0
-        self.where = server
+        self.where, self.last_ts = server, 0
         FakePub.made.append(self)
 
     def open(self):
@@ -205,6 +205,8 @@ class FakePub:
         self.sent.append(("seq",))
 
     def send_frame(self, nals, key, ts):
+        assert ts >= self.last_ts                                  # never backwards
+        self.last_ts = ts
         self.sent.append(("frame", key))
         self.bytes_sent += 100
 
