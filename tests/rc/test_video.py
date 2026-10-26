@@ -1,0 +1,321 @@
+"""The MK15 video sender: camera RTSP -> frames -> RTMP, without a laptop.
+
+A full run against a real mediamtx + ffmpeg (as the edge server) is in
+test_video_against_mediamtx; it runs when AGROCAST_MEDIAMTX and AGROCAST_FFMPEG point at them.
+"""
+
+import base64
+import json
+import os
+import socket
+import struct
+import subprocess
+import threading
+import time
+import urllib.request
+
+import pytest
+
+from rc.gimbal_agent import rtmp, rtsp, video
+from rc.gimbal_agent.discovery import Discovery, Ingest, Server
+from rc.gimbal_agent.config import AgentConfig
+
+from .fakes import FakeResponse
+
+SPS = bytes.fromhex("6742c01fda014016ec04400000030040000f03c60ca8")     # 1280x720 baseline
+PPS = bytes.fromhex("68ce3c80")
+
+
+# ---------------------------------------------------------------------- RTSP side
+def rtp(seq, ts, payload, marker=False):
+    return struct.pack(">BBHII", 0x80, (0x80 if marker else 0) | 96, seq & 0xFFFF, ts, 1234) + payload
+
+
+def fua(nal, size=50):
+    """An H.264 NAL cut into FU-A packets."""
+    head, body = nal[0], nal[1:]
+    parts = [body[i:i + size] for i in range(0, len(body), size)]
+    out = []
+    for i, p in enumerate(parts):
+        fu_head = (0x80 if i == 0 else 0) | (0x40 if i == len(parts) - 1 else 0) | (head & 0x1F)
+        out.append(bytes([(head & 0xE0) | 28, fu_head]) + p)
+    return out
+
+
+def stap(*nals):
+    return b"\x18" + b"".join(struct.pack(">H", len(n)) + n for n in nals)
+
+
+class CameraServer:
+    """A tiny RTSP camera: answers OPTIONS/DESCRIBE/SETUP/PLAY, then sends the given RTP."""
+
+    def __init__(self, packets, codec="H264"):
+        self.packets, self.codec = packets, codec
+        self.srv = socket.socket()
+        self.srv.bind(("127.0.0.1", 0))
+        self.srv.listen(1)
+        self.port = self.srv.getsockname()[1]
+        threading.Thread(target=self.run, daemon=True).start()
+
+    def run(self):
+        conn, _ = self.srv.accept()
+        f = conn.makefile("rb")
+        sprop = ",".join(base64.b64encode(x).decode() for x in (SPS, PPS))
+        sdp = (f"v=0\r\nm=video 0 RTP/AVP 96\r\na=rtpmap:96 {self.codec}/90000\r\n"
+               f"a=fmtp:96 packetization-mode=1;sprop-parameter-sets={sprop}\r\na=control:trackID=0\r\n")
+        while True:
+            lines = []
+            while True:
+                line = f.readline()
+                if not line:
+                    return
+                if line in (b"\r\n", b"\n"):
+                    break
+                lines.append(line.decode().strip())
+            method = lines[0].split()[0]
+            cseq = next(l.split(":")[1].strip() for l in lines if l.lower().startswith("cseq"))
+            extra, body = "", b""
+            if method == "DESCRIBE":
+                body = sdp.encode()
+                extra = f"Content-Base: rtsp://127.0.0.1:{self.port}/main.264/\r\nContent-Length: {len(body)}\r\n"
+            elif method == "SETUP":
+                extra = "Session: abc;timeout=60\r\nTransport: RTP/AVP/TCP;unicast;interleaved=0-1\r\n"
+            conn.sendall(f"RTSP/1.0 200 OK\r\nCSeq: {cseq}\r\n{extra}\r\n".encode() + body)
+            if method == "PLAY":
+                for p in self.packets:
+                    conn.sendall(b"$\x00" + struct.pack(">H", len(p)) + p)
+            if method == "TEARDOWN":
+                conn.close()
+                return
+
+
+def frames_from(packets, n, codec="H264"):
+    cam = CameraServer(packets, codec)
+    client = rtsp.RtspClient(f"rtsp://127.0.0.1:{cam.port}/main.264").open()
+    try:
+        return [client.read_frame() for _ in range(n)], client
+    finally:
+        client.close()
+
+
+IDR = b"\x65" + bytes(range(256)) * 2
+P1, P2 = b"\x41" + b"\x11" * 120, b"\x41" + b"\x22" * 30
+
+
+def test_frames_rebuilt_from_single_stap_and_fragmented_packets():
+    pk = [rtp(1, 9000, stap(SPS, PPS))] + [rtp(2 + i, 9000, p, i == 2) for i, p in enumerate(fua(IDR, 200))]
+    pk += [rtp(5, 12000, P1, True), rtp(6, 15000, P2, True)]
+    frames, client = frames_from(pk, 3)
+    assert frames[0].key and frames[0].nals == [SPS, PPS, IDR] and frames[0].ts_ms == 0
+    assert [f.nals for f in frames[1:]] == [[P1], [P2]] and not frames[1].key
+    assert [f.ts_ms for f in frames] == [0, 33, 66]
+    assert client.sps == SPS and client.pps == PPS
+    assert rtsp.picture_size(SPS) == (1280, 720)
+
+
+def test_nothing_before_the_first_keyframe_and_a_lost_piece_skips_to_the_next():
+    idr_parts = fua(IDR, 200)
+    pk = [rtp(1, 3000, P1, True)]                                           # before any keyframe
+    pk += [rtp(2, 6000, idr_parts[0]), rtp(4, 6000, idr_parts[2], True)]    # keyframe missing a piece
+    pk += [rtp(5, 9000, P2, True)]                                          # refers to the broken one
+    pk += [rtp(6 + i, 12000, p, i == 2) for i, p in enumerate(idr_parts)]  # a whole keyframe
+    pk += [rtp(9, 15000, P1, True)]
+    frames, client = frames_from(pk, 2)
+    assert frames[0].key and frames[0].nals == [IDR] and frames[0].ts_ms == 100
+    assert frames[1].nals == [P1]
+
+
+def test_h265_camera_is_refused_with_a_clear_reason():
+    cam = CameraServer([], codec="H265")
+    with pytest.raises(rtsp.UnsupportedCodec, match="H.264"):
+        rtsp.RtspClient(f"rtsp://127.0.0.1:{cam.port}/main.264").open()
+
+
+# ---------------------------------------------------------------------- RTMP side
+def test_amf_round_trip_and_chunked_messages_read_back():
+    payload = rtmp.amf_encode("connect", 1.0, {"app": "", "tcUrl": "rtmp://h:1935/"}, None, True)
+    assert rtmp.amf_decode(payload) == ["connect", 1.0, {"app": "", "tcUrl": "rtmp://h:1935/"}, None, True]
+    big = bytes(range(256)) * 50                                            # several chunks
+    data = (rtmp.chunk_message(3, rtmp.COMMAND_AMF0, 0, 0, payload, 128)
+            + rtmp.chunk_message(6, rtmp.VIDEO, 0x1000000, 1, big, 128))   # extended timestamp
+    r = rtmp.ChunkReader()
+    got = r.feed(data[:500]) + r.feed(data[500:])
+    assert got == [(rtmp.COMMAND_AMF0, 0, payload), (rtmp.VIDEO, 1, big)]
+
+
+def test_flv_video_messages():
+    seq = rtmp.avc_sequence_header(SPS, PPS)
+    assert seq[:5] == b"\x17\x00\x00\x00\x00" and seq[5:9] == bytes([1, SPS[1], SPS[2], SPS[3]])
+    assert rtmp.avc_frame([P2], False) == b"\x27\x01\x00\x00\x00" + struct.pack(">I", len(P2)) + P2
+    assert rtmp.avc_frame([IDR], True)[0] == 0x17
+    assert rtmp.RtmpPublisher("rtmp://1.2.3.4:1935/", "drone?user=publisher&pass=x").where == "1.2.3.4:1935/drone"
+
+
+# ---------------------------------------------------------------------- queue and sender
+def F(ts, key=False):
+    return rtsp.Frame(ts, [IDR if key else P1], key)
+
+
+def test_queue_never_blocks_the_camera_and_skips_to_a_keyframe_when_the_upload_lags():
+    q = video.FrameQueue(max_lag_ms=1000)
+    q.put(F(0))                                                  # no keyframe yet: dropped
+    q.put(F(10, True))
+    for t in range(40, 1100, 33):
+        q.put(F(t))                                              # upload stalled: frames pile up
+    assert q.dropped >= 1 and len(q.frames) == 0 and q.need_key  # too far behind: all dropped
+    q.put(F(1200))
+    q.put(F(1233, True))
+    assert [f.ts_ms for f in q.frames] == [1233]
+
+
+class FakeCam:
+    def __init__(self, url, connect=None, frames=None):
+        self.url, self.sps, self.pps, self.frames_dropped = url, SPS, PPS, 0
+        self.t = 0
+
+    def open(self):
+        if "bad" in self.url:
+            raise rtsp.RtspError("404")
+        return self
+
+    def read_frame(self):
+        time.sleep(0.01)
+        self.t += 33
+        return F(self.t, key=self.t % 330 == 33)
+
+    def close(self):
+        pass
+
+
+class FakePub:
+    made = []
+
+    def __init__(self, server, key):
+        self.server, self.key, self.sent, self.bytes_sent = server, key, [], 0
+        self.where = server
+        FakePub.made.append(self)
+
+    def open(self):
+        return self
+
+    def send_metadata(self, w, h):
+        self.sent.append(("meta", w, h))
+
+    def send_sequence_header(self, sps, pps, ts):
+        self.sent.append(("seq",))
+
+    def send_frame(self, nals, key, ts):
+        self.sent.append(("frame", key))
+        self.bytes_sent += 100
+
+    def poll(self):
+        pass
+
+    def close(self):
+        self.sent.append(("closed",))
+
+
+class Targets:
+    def __init__(self, server):
+        self.server = server
+
+    def resolve(self):
+        return self.server
+
+
+A = Ingest("rtmp://1.1.1.1:1935/", "drone?user=publisher&pass=a")
+B = Ingest("rtmp://2.2.2.2:1935/", "drone?user=publisher&pass=a")
+
+
+def wait_for(cond, timeout=5.0):
+    end = time.time() + timeout
+    while time.time() < end:
+        if cond():
+            return True
+        time.sleep(0.02)
+    return False
+
+
+def test_sender_follows_the_control_room_and_the_server_ip():
+    FakePub.made = []
+    d = Targets(Server("http://1.1.1.1:5000", "k", "central"))             # laptop sends: do nothing
+    v = video.VideoSender(d, camera_urls=["rtsp://cam/bad", "rtsp://cam/video1"], rtsp_factory=FakeCam,
+                          rtmp_factory=FakePub, connectors=[None], check_every_s=0.1).start()
+    try:
+        time.sleep(0.3)
+        assert FakePub.made == [] and v.camera is None and v.summary() == "Video: sent by the laptop"
+        d.server = Server("http://1.1.1.1:5000", "k", "central", A)           # switched to the MK15
+        assert wait_for(lambda: FakePub.made and len(FakePub.made[0].sent) > 3)
+        first = FakePub.made[0]
+        assert first.sent[0][0] == "meta" and first.sent[1] == ("seq",) and first.sent[2] == ("frame", True)
+        assert v.camera.url == "rtsp://cam/video1" and v.summary().startswith("Video: sending")
+        d.server = Server("http://2.2.2.2:5000", "k", "central", B)           # server restarted, new IP
+        assert wait_for(lambda: len(FakePub.made) == 2 and len(FakePub.made[1].sent) > 2)
+        assert ("closed",) in first.sent and FakePub.made[1].server == B.server
+        assert FakePub.made[1].sent[2] == ("frame", True)                     # starts on a keyframe again
+        d.server = None                                                       # server stopped
+        assert wait_for(lambda: v.camera is None and ("closed",) in FakePub.made[1].sent)
+        assert v.summary() == "Video: waiting for the server"
+    finally:
+        v.stop()
+
+
+def test_discovery_gives_the_ingest_only_when_the_mk15_sends_and_caches_it(tmp_path):
+    cfg = AgentConfig(central_url="https://c", client="acme", device_token="t", state_dir=str(tmp_path))
+    answer = {"server_state": "running", "api_base": "http://3.3.3.3:5000", "api_key": "k1",
+              "video_source": "remote", "server": "rtmp://3.3.3.3:1935/", "stream_key": "drone?user=publisher&pass=p"}
+
+    class Http:
+        def __init__(self, a):
+            self.a = a
+
+        def get(self, *a, **k):
+            if self.a is None:
+                raise OSError("offline")
+            return FakeResponse(200, self.a)
+
+    assert Discovery(cfg, Http(answer)).resolve().video == Ingest("rtmp://3.3.3.3:1935/", "drone?user=publisher&pass=p")
+    assert Discovery(cfg, Http(None)).resolve().video.server == "rtmp://3.3.3.3:1935/"     # central down: cache
+    assert Discovery(cfg, Http({**answer, "video_source": "laptop"})).resolve().video is None
+
+
+# ---------------------------------------------------------------------- the real thing
+MEDIAMTX, FFMPEG = os.environ.get("AGROCAST_MEDIAMTX"), os.environ.get("AGROCAST_FFMPEG")
+
+
+@pytest.mark.skipif(not (MEDIAMTX and FFMPEG), reason="set AGROCAST_MEDIAMTX and AGROCAST_FFMPEG to run")
+def test_video_against_mediamtx(tmp_path):
+    """ffmpeg plays the camera, mediamtx (as on the edge server) receives what the sender sends."""
+    conf = tmp_path / "mediamtx.yml"
+    conf.write_text("logLevel: warn\napi: yes\napiAddress: 127.0.0.1:19997\nrtmp: yes\nrtmpAddress: :11935\n"
+                    "rtsp: yes\nprotocols: [tcp]\nrtspAddress: :18554\nhls: no\nsrt: no\nwebrtc: no\nauthMethod: internal\n"
+                    "authInternalUsers:\n  - user: any\n    pass:\n    ips: []\n    permissions:\n"
+                    "      - action: publish\n        path: cam\n      - action: read\n      - action: api\n"
+                    "  - user: publisher\n    pass: 0123456789abcdef0123\n    ips: []\n    permissions:\n"
+                    "      - action: publish\npaths:\n  all_others:\n")
+    procs = [subprocess.Popen([MEDIAMTX, str(conf)])]
+    try:
+        time.sleep(1.5)
+        procs.append(subprocess.Popen([FFMPEG, "-loglevel", "error", "-re", "-f", "lavfi", "-i",
+                                       "testsrc2=size=1280x720:rate=30", "-pix_fmt", "yuv420p", "-c:v", "libopenh264",
+                                       "-b:v", "2500k", "-g", "30", "-f", "rtsp", "-rtsp_transport", "tcp",
+                                       "rtsp://127.0.0.1:18554/cam"]))
+        time.sleep(2)
+        target = Server("http://x", "k", "static", Ingest("rtmp://127.0.0.1:11935/",
+                                                          "drone?user=publisher&pass=0123456789abcdef0123"))
+        v = video.VideoSender(Targets(target), camera_urls=["rtsp://127.0.0.1:18554/cam"],
+                              connectors=[video._camera_connect_direct]).start()
+        try:
+            def ready():
+                try:
+                    p = json.load(urllib.request.urlopen("http://127.0.0.1:19997/v3/paths/get/drone", timeout=2))
+                    return p["ready"] and p["tracks"] == ["H264"] and p["bytesReceived"] > 500_000
+                except Exception:
+                    return False
+            assert wait_for(ready, 15)
+            assert v.state == "sending"
+        finally:
+            v.stop()
+    finally:
+        for p in procs:
+            p.kill()

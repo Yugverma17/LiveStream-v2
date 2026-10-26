@@ -15,7 +15,7 @@ def test_remote_gets_current_ip_and_key(central):
     body = r.json()
     ip = central.ec2.describe_instances(InstanceIds=[ids["instance_id"]])["Reservations"][0]["Instances"][0]["PublicIpAddress"]
     assert body == {"server_state": "running", "api_base": f"http://{ip}:5000",
-                    "api_key": central.secrets.api_key("acme"), "stale": False}
+                    "api_key": central.secrets.api_key("acme"), "stale": False, "video_source": "laptop"}
 
 
 def test_launcher_gets_rtmp_ingest(central):
@@ -25,6 +25,33 @@ def test_launcher_gets_rtmp_ingest(central):
     assert body["server"].startswith("rtmp://") and body["server"].endswith(":1935/")
     assert body["stream_key"] == f"field1?user=publisher&pass={central.secrets.publish_password('acme')}"
     assert "api_key" not in body                       # a launcher only needs to publish video
+
+
+def test_video_from_the_mk15_gives_the_remote_the_ingest_and_sends_the_laptop_away(central):
+    ids = central.setup_client(stream="field1")
+    r = central.post("/admin/api/clients/acme/cameras/cam_drone/video-source", {"source": "remote"})
+    assert r.status_code == 200 and r.json()["video_source"] == "remote"
+    body = ask(central, "remote", ids["remote_token"]).json()
+    assert body["video_source"] == "remote" and body["stream"] == "field1"
+    assert body["server"].startswith("rtmp://") and body["server"].endswith(":1935/")
+    assert body["stream_key"] == f"field1?user=publisher&pass={central.secrets.publish_password('acme')}"
+    assert body["ingest_url"] == body["server"] + body["stream_key"] and body["api_key"]
+    assert ask(central, "launcher", ids["launcher_token"]).json() == {"server_state": "video_from_remote",
+                                                                      "stream": "field1"}
+    # back to the laptop: the remote no longer holds the publish password
+    central.post("/admin/api/clients/acme/cameras/cam_drone/video-source", {"source": "laptop"})
+    body = ask(central, "remote", ids["remote_token"]).json()
+    assert body["video_source"] == "laptop" and "stream_key" not in body and "ingest_url" not in body
+    assert ask(central, "launcher", ids["launcher_token"]).json()["server_state"] == "running"
+
+
+def test_video_source_rejects_unknown_values_and_cameras(central):
+    central.setup_client()
+    assert central.post("/admin/api/clients/acme/cameras/cam_drone/video-source",
+                        {"source": "drone"}).status_code == 400
+    assert central.post("/admin/api/clients/acme/cameras/cam_nope/video-source",
+                        {"source": "remote"}).status_code == 400
+    assert central.registry.camera("acme", "cam_drone")["video_source"] == "laptop"
 
 
 def test_stopped_server_says_so_without_ip_or_key(central):

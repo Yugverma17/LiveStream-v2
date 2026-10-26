@@ -148,6 +148,16 @@ def build(registry, fleet, secrets, status, releases, edge_releases, ops, signer
         setup.ensure_for_camera(client_id, cam["camera_id"], user)      # its PC file + MK15, in the portal
         return cam
 
+    @r.post("/clients/{client_id}/cameras/{camera_id}/video-source")
+    def set_video_source(client_id: str, camera_id: str, data=Depends(json_object), user=Depends(admin)):
+        """Laptop (OBS) or MK15 remote sends this camera's video; the other stands down
+        within ~30 s (each asks central again on that schedule)."""
+        client_or_404(client_id)
+        with user_errors():
+            cam = registry.set_video_source(client_id, camera_id, str(data.get("source", "")))
+        registry.log(user, "set_video_source", client_id, f"{camera_id} {cam['video_source']}")
+        return cam
+
     @r.post("/clients/{client_id}/devices")
     def add_device(client_id: str, data=Depends(json_object), user=Depends(admin)):
         client_or_404(client_id)

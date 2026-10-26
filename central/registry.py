@@ -13,6 +13,7 @@ import time
 
 PLANS = ("live", "ai")
 DEVICE_KINDS = ("remote", "launcher")
+VIDEO_SOURCES = ("laptop", "remote")      # who sends a camera's video: the OBS laptop or its MK15
 CLIENT_ID = re.compile(r"^[a-z0-9][a-z0-9-]{1,30}$")
 NAME_ID = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
 INSTANCE_ID = re.compile(r"^i-[0-9a-f]{8,17}$")
@@ -40,6 +41,7 @@ CREATE TABLE IF NOT EXISTS cameras (
     client_id TEXT NOT NULL REFERENCES clients(id), camera_id TEXT NOT NULL,
     name TEXT NOT NULL, stream TEXT NOT NULL,
     server_id INTEGER NOT NULL REFERENCES servers(id),
+    video_source TEXT NOT NULL DEFAULT 'laptop',
     PRIMARY KEY (client_id, camera_id)
 );
 CREATE TABLE IF NOT EXISTS devices (
@@ -96,7 +98,8 @@ class Registry:
         wanted = {"clients": ["edge_version TEXT", "agent_version TEXT", "auto_stop_minutes INTEGER"],
                   "servers": ["deployed_version TEXT", "deployed_at REAL"],
                   "releases": ["client_id TEXT", "based_on TEXT", "note TEXT"],
-                  "devices": ["nonce TEXT"]}
+                  "devices": ["nonce TEXT"],
+                  "cameras": ["video_source TEXT NOT NULL DEFAULT 'laptop'"]}
         for table, cols in wanted.items():
             have = {r[1] for r in self._db.execute(f"PRAGMA table_info({table})")}
             for col in cols:
@@ -219,7 +222,9 @@ class Registry:
         if not server or server["client_id"] != client_id:
             raise ValueError("that server does not belong to this client")
         with self._tx() as db:
-            db.execute("INSERT OR REPLACE INTO cameras VALUES (?,?,?,?,?)",
+            db.execute("INSERT INTO cameras (client_id, camera_id, name, stream, server_id) VALUES (?,?,?,?,?) "
+                       "ON CONFLICT (client_id, camera_id) DO UPDATE SET name=excluded.name, "
+                       "stream=excluded.stream, server_id=excluded.server_id",
                        (client_id, camera_id, (name or camera_id).strip()[:80], stream, server_id))
             # the client's camera number (shown in the control room, used for sizing) never
             # stays below the cameras it really has
@@ -232,6 +237,17 @@ class Registry:
 
     def cameras(self, client_id):
         return self._all("SELECT * FROM cameras WHERE client_id=? ORDER BY camera_id", (client_id,))
+
+    def set_video_source(self, client_id, camera_id, source):
+        """Laptop (OBS) or MK15 remote: only that one is given the address to send video to."""
+        if source not in VIDEO_SOURCES:
+            raise ValueError(f"video source must be one of {VIDEO_SOURCES}")
+        if not self.camera(client_id, camera_id):
+            raise ValueError("no such camera")
+        with self._tx() as db:
+            db.execute("UPDATE cameras SET video_source=? WHERE client_id=? AND camera_id=?",
+                       (source, client_id, camera_id))
+        return self.camera(client_id, camera_id)
 
     # ---------------------------------------------------------------- devices
     def add_device(self, client_id, camera_id, kind, label, token_hash, nonce=None):

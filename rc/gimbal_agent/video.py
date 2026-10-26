@@ -1,0 +1,359 @@
+"""The MK15 sends the camera's video to the client's server: no laptop, no HDMI cable.
+
+Only when the control room says this drone's video comes from its MK15 ("Video from: MK15
+remote"); otherwise the laptop sends it and this does nothing, not even open the camera.
+
+  camera (RTSP, H.264) --reader thread--> FrameQueue --sender thread--> server (RTMP, as OBS)
+
+Why it stays sharp and doesn't stall (what went wrong with earlier phone-side streaming):
+  * the camera's own H.264 is passed on as is, never decoded or re-encoded: full camera
+    quality, and almost no CPU, so the MK15's own screen doesn't stutter either;
+  * reading the camera never waits for the upload: a slow mobile link can't hold up the
+    camera's stream (which would freeze the picture on the MK15 too);
+  * if the upload falls behind by more than MAX_LAG_MS, the waiting frames are dropped and
+    sending resumes at the next keyframe: a short skip instead of a growing delay or a
+    smeared picture; the drops are counted in the log so the bitrate can be set to fit;
+  * lost connections are retried within seconds, and the server is looked up again every
+    CHECK_EVERY_S, so a restarted server (new IP) or a switch back to the laptop is followed.
+
+Fault isolation: its own threads; any error here never touches gimbal control.
+"""
+
+import collections
+import logging
+import socket
+import threading
+import time
+
+from .gimbal import bind_to_drone_link
+from .rtmp import RtmpError, RtmpPublisher
+from .rtsp import RtspClient, RtspError, UnsupportedCodec, picture_size
+
+log = logging.getLogger("video")
+
+CAMERA_URLS = ("rtsp://192.168.144.25:8554/main.264",     # ZR10, A8 mini, A2 mini
+               "rtsp://192.168.144.25:8554/video1")       # ZT6, ZT30, ZR30
+CHECK_EVERY_S = 30.0          # ask central where to send (new IP, laptop/MK15 switch)
+RETRY_S = (2.0, 5.0, 10.0)    # waits after failures in a row
+MAX_LAG_MS = 1500             # upload this far behind the camera: skip to the next keyframe
+STATS_EVERY_S = 30.0
+
+
+class FrameQueue:
+    """Frames from the camera waiting to be sent. Never blocks the camera side."""
+
+    def __init__(self, max_lag_ms=MAX_LAG_MS):
+        self.max_lag_ms = max_lag_ms
+        self.frames = collections.deque()
+        self.cond = threading.Condition()
+        self.need_key = True
+        self.dropped = 0
+
+    def put(self, frame):
+        with self.cond:
+            if self.frames and frame.ts_ms - self.frames[0].ts_ms > self.max_lag_ms:
+                self.dropped += len(self.frames)          # the upload can't keep up
+                self.frames.clear()
+                self.need_key = True
+            if self.need_key and not frame.key:
+                self.dropped += 1
+                return
+            self.need_key = False
+            self.frames.append(frame)
+            self.cond.notify()
+
+    def get(self, timeout):
+        with self.cond:
+            if not self.frames:
+                self.cond.wait(timeout)
+            return self.frames.popleft() if self.frames else None
+
+    def restart(self):
+        """After a new connection: start again from a keyframe."""
+        with self.cond:
+            self.frames.clear()
+            self.need_key = True
+
+
+def _camera_connect_direct(host, port, timeout):
+    return socket.create_connection((host, port), timeout=min(timeout, 3.0))
+
+
+def _camera_connect_over_link(host, port, timeout):
+    """Like the gimbal: tie the camera connection to the drone link when Wi-Fi is on."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    bound, how = bind_to_drone_link(sock)
+    if bound is None:
+        sock.close()
+        raise OSError(how)
+    if bound is not sock:
+        sock.close()
+    bound.settimeout(timeout)
+    bound.connect((host, port))
+    return bound
+
+
+class VideoSender:
+    def __init__(self, discovery, camera_urls=None, rtsp_factory=RtspClient, rtmp_factory=RtmpPublisher,
+                 connectors=(_camera_connect_direct, _camera_connect_over_link), clock=time.monotonic,
+                 check_every_s=CHECK_EVERY_S):
+        self.discovery = discovery
+        self.camera_urls = list(camera_urls or CAMERA_URLS)
+        self.rtsp_factory, self.rtmp_factory = rtsp_factory, rtmp_factory
+        self.connectors = list(connectors)
+        self.clock = clock
+        self.check_every_s = check_every_s
+        self.queue = FrameQueue()
+        self._stop = threading.Event()
+        self._wake = threading.Event()
+        self._lock = threading.Lock()
+        self.target = None            # discovery.Ingest, or None: don't send
+        self.camera = None            # the open RtspClient
+        self.camera_ok = None         # (url, connector) that worked last
+        self.sps = self.pps = None
+        self.state, self.detail = "off", ""
+        self.off_reason = "server"    # why not sending: "laptop" (control room) or "server" (none now)
+        self.stats = {"frames_in": 0, "frames_out": 0, "bytes_out": 0}
+        self.kbps = 0.0
+        self.threads = []
+
+    # ------------------------------------------------------------------ what the app shows
+    def summary(self):
+        """One line for the MK15's screen."""
+        return {"off": "Video: sent by the laptop" if self.off_reason == "laptop" else "Video: waiting for the server",
+                "camera": f"Video: no camera picture ({self.detail})" if self.detail else "Video: connecting to the camera...",
+                "connecting": "Video: connecting to the server...",
+                "sending": f"Video: sending {self.kbps / 1000:.1f} Mbps",
+                "error": f"Video: {self.detail}"}.get(self.state, "Video: ...")
+
+    def _set(self, state, detail=""):
+        if (state, detail) != (self.state, self.detail):
+            if state in ("error", "camera") and detail:
+                log.warning("[VIDEO] %s", detail)
+            self.state, self.detail = state, detail
+
+    # ------------------------------------------------------------------ threads
+    def start(self):
+        for name, fn in (("video-target", self._target_loop), ("video-camera", self._camera_loop),
+                         ("video-send", self._send_loop)):
+            t = threading.Thread(target=self._guard(fn), daemon=True, name=name)
+            t.start()
+            self.threads.append(t)
+        return self
+
+    def stop(self):
+        self._stop.set()
+        self._wake.set()
+        with self.queue.cond:
+            self.queue.cond.notify_all()
+        cam = self.camera
+        if cam is not None:
+            try:
+                cam.close()
+            except Exception:                  # stopping anyway
+                pass
+        for t in self.threads:
+            t.join(timeout=3)
+
+    def _guard(self, fn):
+        def run():
+            while not self._stop.is_set():
+                try:
+                    fn()
+                    return
+                except Exception:
+                    log.exception("[VIDEO] %s failed - starting it again", fn.__name__)
+                    self._stop.wait(RETRY_S[-1])
+        return run
+
+    def _target_loop(self):
+        while not self._stop.is_set():
+            self.refresh()
+            self._wake.wait(self.check_every_s)
+            self._wake.clear()
+
+    def refresh(self):
+        """Ask central (or the cache) where this camera's video should go now."""
+        try:
+            server = self.discovery.resolve()
+        except Exception as e:
+            log.warning("[VIDEO] lookup failed (%s) - keeping the current target", e)
+            return
+        new = server.video if server is not None else None
+        self.off_reason = "laptop" if server is not None else "server"
+        with self._lock:
+            old, self.target = self.target, new
+        if new != old:
+            if new is None:
+                log.info("[VIDEO] not sending: %s", "the laptop sends this drone's video" if server else
+                         "no server right now")
+            else:
+                log.info("[VIDEO] sending this drone's video to %s", new.server.split("//")[-1].rstrip("/"))
+
+    def _target(self):
+        with self._lock:
+            return self.target
+
+    # ------------------------------------------------------------------ camera side
+    def _open_camera(self):
+        tries = [self.camera_ok] if self.camera_ok else []
+        tries += [(u, c) for u in self.camera_urls for c in self.connectors if (u, c) != self.camera_ok]
+        errors = []
+        for url, connector in tries:
+            if self._stop.is_set() or self._target() is None:
+                return None
+            cam = self.rtsp_factory(url, connect=connector)
+            try:
+                cam.open()
+            except UnsupportedCodec:
+                cam.close()
+                raise
+            except (RtspError, OSError) as e:
+                cam.close()
+                errors.append(f"{url.rsplit('/', 1)[-1]}: {e}")
+                continue
+            if (url, connector) != self.camera_ok:
+                log.info("[VIDEO] camera stream %s%s", url,
+                         " (over the drone link)" if connector is not self.connectors[0] else "")
+            self.camera_ok = (url, connector)
+            return cam
+        raise RtspError("; ".join(errors) or "camera not reachable")
+
+    def _camera_loop(self):
+        fails = 0
+        while not self._stop.is_set():
+            if self._target() is None:
+                self._close_camera()
+                self._stop.wait(1.0)
+                continue
+            try:
+                if self.camera is None:
+                    if self.state == "off":
+                        self._set("camera")
+                    self.camera = self._open_camera()
+                    if self.camera is None:
+                        continue
+                    self.queue.restart()
+                frame = self.camera.read_frame()
+                fails = 0
+                self.sps, self.pps = self.camera.sps, self.camera.pps
+                self.stats["frames_in"] += 1
+                self.queue.put(frame)
+            except UnsupportedCodec as e:
+                self._close_camera()
+                self._set("error", f"{e}")
+                self._stop.wait(RETRY_S[-1])
+            except (RtspError, OSError) as e:
+                self._close_camera()
+                if self._stop.is_set():
+                    return
+                self._set("camera", f"{e}")
+                self._stop.wait(RETRY_S[min(fails, len(RETRY_S) - 1)])
+                fails += 1
+
+    def _close_camera(self):
+        cam, self.camera = self.camera, None
+        if cam is not None:
+            try:
+                cam.close()
+            except Exception:                  # already gone
+                pass
+
+    # ------------------------------------------------------------------ server side
+    def _send_loop(self):
+        pub, pub_target, fails = None, None, 0
+        opened_at = 0.0
+        sent_params = None
+        last_poll = last_stats = self.clock()
+        bytes_mark = 0
+        try:
+            while not self._stop.is_set():
+                target = self._target()
+                if target != pub_target and pub is not None:
+                    pub.close()
+                    pub, pub_target = None, None
+                if target is None:
+                    self._set("off")
+                    self.kbps = 0.0
+                    self._stop.wait(1.0)
+                    continue
+                frame = self.queue.get(timeout=1.0)
+                if frame is None:
+                    if pub is not None and self.camera is None:
+                        pub.close()                     # no camera picture: don't hold the stream
+                        pub, pub_target = None, None
+                    continue
+                if pub is None:
+                    if not (self.sps and self.pps):
+                        continue
+                    self._set("connecting")
+                    try:
+                        pub = self.rtmp_factory(target.server, target.stream_key).open()
+                        size = picture_size(self.sps)
+                        pub.send_metadata(*(size or (None, None)))
+                        log.info("[VIDEO] streaming to %s%s", pub.where,
+                                 f" ({size[0]}x{size[1]})" if size else "")
+                    except (RtmpError, OSError) as e:
+                        if pub is not None:
+                            pub.close()
+                        pub = None
+                        self._set("error", f"can't reach the server ({e})")
+                        self.queue.restart()
+                        self._failed(fails)
+                        fails += 1
+                        continue
+                    pub_target, sent_params, bytes_mark = target, None, 0
+                    opened_at = self.clock()
+                    if not frame.key:
+                        self.queue.restart()
+                        continue
+                try:
+                    if (self.sps, self.pps) != sent_params:
+                        pub.send_sequence_header(self.sps, self.pps, frame.ts_ms)
+                        sent_params = (self.sps, self.pps)
+                    nals = [n for n in frame.nals if n[0] & 0x1F not in (7, 8)]
+                    pub.send_frame(nals, frame.key, frame.ts_ms)
+                    self.stats["frames_out"] += 1
+                    fails = 0
+                    if self.state != "sending":
+                        self._set("sending")
+                    now = self.clock()
+                    if now - last_poll >= 1.0:
+                        pub.poll()
+                        elapsed = max(now - last_poll, 1e-3)
+                        self.kbps = (pub.bytes_sent - bytes_mark) * 8 / 1000 / elapsed
+                        self.stats["bytes_out"] += pub.bytes_sent - bytes_mark
+                        bytes_mark, last_poll = pub.bytes_sent, now
+                    if now - last_stats >= STATS_EVERY_S:
+                        self._log_stats(now - last_stats)
+                        last_stats = now
+                except (RtmpError, OSError) as e:
+                    pub.close()
+                    pub, pub_target = None, None
+                    if self.clock() - opened_at < 5.0:          # mediamtx checks the password, then hangs up
+                        self._set("error", "the server refused the video (wrong password, or old address)")
+                    else:
+                        self._set("error", f"connection to the server lost ({e})")
+                    self.queue.restart()
+                    self._failed(fails)
+                    fails += 1
+        finally:
+            if pub is not None:
+                pub.close()
+
+    def _failed(self, fails):
+        if fails >= 2:
+            self._wake.set()                            # maybe the server moved: ask central now
+        self._stop.wait(RETRY_S[min(fails, len(RETRY_S) - 1)])
+
+    def _log_stats(self, seconds):
+        s = self.stats
+        cam = self.camera
+        log.info("[VIDEO] last %.0fs: camera %.1f fps, sent %.1f fps at %.2f Mbps, skipped %d frames "
+                 "(upload too slow), %d camera frames skipped (waiting for a keyframe)", seconds, s["frames_in"] / seconds,
+                 s["frames_out"] / seconds, s["bytes_out"] * 8 / 1e6 / seconds, self.queue.dropped,
+                 cam.frames_dropped if cam is not None else 0)
+        self.stats = {"frames_in": 0, "frames_out": 0, "bytes_out": 0}
+        self.queue.dropped = 0
+        if cam is not None:
+            cam.frames_dropped = 0

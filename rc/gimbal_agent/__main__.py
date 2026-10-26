@@ -27,9 +27,12 @@ def main():
              "static" if cfg.static else "discovery")
     bridge = Bridge(Gimbal(), ServerLink(Discovery(cfg), cfg.camera_id))
     shipper = remote_log.attach(cfg)
+    from .video import VideoSender                    # camera -> server when the control room says so
+    video = VideoSender(Discovery(cfg), camera_urls=[cfg.camera_rtsp] if cfg.camera_rtsp else None).start()
     try:
         bridge.run(lambda: stop["flag"] or updater.update_available.is_set())
     finally:
+        video.stop()
         remote_log.detach(shipper)
 
     if updater.update_available.is_set():

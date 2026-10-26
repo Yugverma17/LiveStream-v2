@@ -4,6 +4,8 @@
   2. write the stream address + key into OBS, start OBS streaming
   3. every 30 s ask again: if the server got a new IP (it was restarted), restart OBS
      with the new address. If central can't be reached, keep streaming as is.
+     If the drone's MK15 sends the video instead (set in the control room), stop OBS and
+     wait: two senders would keep cutting each other off.
   4. when the client closes OBS, the launcher is done
 """
 
@@ -31,6 +33,12 @@ class Launcher:
                 self.target = None
             self.done = True
             return 0
+        if a.status == "standby":
+            if self.target:
+                self.obs.stop()
+                self.target = None
+            self.say(a.message)
+            return CHECK_EVERY_S
         if a.status != "running":
             self.say(a.message if not self.target else f"{a.message} (still streaming to the last address)")
             return WAIT_RETRY_S if not self.target else CHECK_EVERY_S

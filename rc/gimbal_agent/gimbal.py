@@ -58,7 +58,7 @@ def bind_to_drone_link(sock, prefix=LINK_PREFIX):
             for a in iface.getInetAddresses() or []:
                 ip = a.getHostAddress()
                 if ip.startswith(prefix):
-                    new = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                    new = socket.socket(socket.AF_INET, sock.type)     # UDP (gimbal) or TCP (video)
                     new.bind((ip, 0))
                     return new, f"source address {ip} on {iface.getName()}"
         return None, f"no {prefix}x address on this device (is the drone link up?)"

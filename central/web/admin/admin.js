@@ -337,7 +337,12 @@ function renderClientBlocks() {
        into its own video config (✓ synced), and remotes, laptops and the website ask central for it, so nothing is edited by hand.</p>`
     : `<div class="dim">No server yet. Recommended: ${esc(rec)}.</div>`;
   const cams = c.cameras.map(k => `<tr><td>${esc(k.name)}</td><td>${esc(k.stream)}</td><td>${esc(k.camera_id)}</td>
-      <td>${esc((c.servers.find(s => s.id === k.server_id) || {}).instance_id || '')}</td></tr>`).join('');
+      <td>${esc((c.servers.find(s => s.id === k.server_id) || {}).instance_id || '')}</td>
+      <td><select onchange="setVideoSource('${cid}', '${esc(k.camera_id)}', this)"
+            title="Who sends this drone's video to the server. The other one stops within about 30 s.">
+        <option value="laptop"${k.video_source === 'remote' ? '' : ' selected'}>Laptop (OBS)</option>
+        <option value="remote"${k.video_source === 'remote' ? ' selected' : ''}>MK15 remote</option>
+      </select></td></tr>`).join('');
   const devs = c.devices.map(d => `<tr><td>${d.kind === 'remote' ? 'MK15 remote' : 'OBS laptop'}</td><td>${esc(d.label)}</td>
       <td>${esc(d.camera_id)}</td><td>${d.revoked_at ? '<span class="dim">revoked</span>' : esc(ago(d.last_seen))}</td>
       <td>${d.revoked_at ? '' : (d.kind === 'launcher'
@@ -367,7 +372,7 @@ function renderClientBlocks() {
       <button class="btn small danger" onclick="openDeleteClient('${cid}')">Delete client</button>
     </div>`);
   setHtml('client-servers', servers);
-  setHtml('client-cams', `<table><tr><th>Camera</th><th>Stream</th><th>ID</th><th>Server</th></tr>${cams || ''}</table>
+  setHtml('client-cams', `<table><tr><th>Camera</th><th>Stream</th><th>ID</th><th>Server</th><th>Video from</th></tr>${cams || ''}</table>
     ${cams ? '' : '<div class="dim small">none</div>'}`);
   setHtml('client-devs', `<table><tr><th>Device</th><th>Label</th><th>Camera</th><th>Last seen</th><th></th></tr>${devs}</table>
     ${devs ? '' : '<div class="dim small">none</div>'}`);
@@ -772,6 +777,16 @@ async function showDeviceLog(id) {
     openModal('MK15 log (newest last)', `<pre style="max-height:60vh;overflow:auto;white-space:pre-wrap;font-size:11px">${esc(text)}</pre>
       <div class="actions"><button class="btn small" onclick="showDeviceLog(${id})">Refresh</button></div>`);
   } catch (e) { toast(e.message, true); }
+}
+
+function setVideoSource(cid, camId, sel) {
+  const to = sel.value;
+  const msg = to === 'remote'
+    ? 'Send this drone's video from its MK15 remote? The laptop stops streaming within about 30 s.'
+    : 'Send this drone's video from the laptop (OBS) again? The MK15 stops sending within about 30 s; then start the launcher.';
+  if (!confirm(msg)) { sel.value = to === 'remote' ? 'laptop' : 'remote'; return; }
+  act(() => api(`/clients/${enc(cid)}/cameras/${enc(camId)}/video-source`, 'POST', {source: to}),
+      to === 'remote' ? 'Video now from the MK15' : 'Video now from the laptop');
 }
 
 function revokeDevice(id) {

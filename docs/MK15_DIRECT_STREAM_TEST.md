@@ -12,8 +12,42 @@ Proposed:  ZR10 ──radio──► MK15 ────────────�
 Nothing after mediamtx changes: the AI worker reads `rtsp://localhost:8554/<stream>` and the
 portal watches over WebRTC, whichever program publishes the stream.
 
-Part 1 is a hand test with Termux and ffmpeg, no code changes, for when the drone is back.
-Part 2 is the design for building it into the Agrocast Remote app, **only after part 1 works**.
+## Status (2026-10-26): built into the Agrocast Remote app
+
+The video sender is now part of the MK15 agent (`rc/gimbal_agent/video.py`, `rtsp.py`,
+`rtmp.py`), in pure Python, so it reaches every MK15 through **Publish** in the control room
+(the app updates itself; no new APK). It was chosen over the Kotlin/RootEncoder design below
+because it updates over the air and can be tested on a laptop (`tests/rc/test_video.py`, also
+against a real mediamtx 1.9.3 + ffmpeg).
+
+How to use it:
+
+1. Deploy central (adds the switch), then control room -> **Publish** the remote code (or use
+   it for one client only first). Each MK15 installs it by itself within a few minutes.
+2. In the SIYI app: camera main stream **H.264**, 720p or 1080p, 2-4 Mbps.
+3. Control room -> the client -> Cameras -> **Video from: MK15 remote** for that drone.
+   Within ~30 s the laptop launcher stops OBS ("video now comes from its MK15") and the MK15
+   starts sending. Its screen shows "Video: sending 2.8 Mbps".
+4. Back to the laptop: set **Video from: Laptop (OBS)**, start the launcher.
+
+What it does about blurry / pausing video:
+
+- The camera's own H.264 is passed on unchanged (no decoding, no re-encoding): camera
+  quality, almost no CPU, so the MK15's own screen keeps running smoothly.
+- Reading the camera never waits for the internet: a slow upload can't freeze the camera stream.
+- If the upload falls more than 1.5 s behind, the waiting frames are skipped and sending
+  resumes at the next keyframe (a short jump instead of a growing delay or grey smears).
+- Frames that lost a piece on the way from the camera are never sent (no smears).
+- Every 30 s the MK15's log (control room -> device -> Log) says: camera fps, sent fps, Mbps,
+  frames skipped because the upload was too slow. Many skips = lower the camera bitrate.
+- Cameras tried: `rtsp://192.168.144.25:8554/main.264` (ZR10, A8 mini), then `/video1`
+  (ZT6, ZT30); directly, then tied to the drone link like the gimbal. Override with
+  `camera_rtsp` in agent.json if needed.
+
+The Termux test below is still useful to diagnose a camera or network problem by hand.
+
+Part 1 is a hand test with Termux and ffmpeg, no code changes.
+Part 2 is the original design note (the app now does points 2-4 of it in Python).
 
 ---
 

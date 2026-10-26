@@ -1,6 +1,7 @@
 """The gimbal agent as a long-running service, for the Agrocast Remote Android app.
 
-Same parts as `python -m gimbal_agent` (discovery, link, bridge, updater). In addition:
+Same parts as `python -m gimbal_agent` (discovery, link, bridge, updater), plus the video
+sender (video.py: camera -> server without a laptop, when the control room says so). In addition:
   * status.json in the state folder, so the app can show "Connected - Drone 1";
   * pair(): trade the 8-digit code from the portal for this remote's settings;
   * install_update(): fetch a newer agent package, check its SHA-256, unpack it next to
@@ -144,7 +145,14 @@ def install_update(state_dir, central_url, client, http=requests):
 
 
 # ------------------------------------------------------------------ the loop
-def run(state_dir, should_stop, gimbal=None, http=None, clock=time.time, sleep=time.sleep):
+def _video_line(video):
+    try:
+        return video.summary()
+    except Exception:
+        return "Video: -"
+
+
+def run(state_dir, should_stop, gimbal=None, http=None, clock=time.time, sleep=time.sleep, video=None):
     """Drive the gimbal until should_stop() or a new agent version is available.
     Returns "update" (the caller installs it and starts again) or "stopped"."""
     if not is_paired(state_dir):
@@ -161,6 +169,14 @@ def run(state_dir, should_stop, gimbal=None, http=None, clock=time.time, sleep=t
     updater.start()
     link = ServerLink(Discovery(cfg, **({"http": http} if http else {})), cfg.camera_id)
     bridge = Bridge(gimbal, link)
+    if video is None:
+        from .video import VideoSender
+        video = VideoSender(Discovery(cfg, **({"http": http} if http else {})),
+                            camera_urls=[cfg.camera_rtsp] if cfg.camera_rtsp else None)
+    try:
+        video.start()
+    except Exception:
+        log.exception("[VIDEO] could not start - gimbal control carries on without it")
     last_status = 0.0
     try:
         while not should_stop() and not updater.update_available.is_set():
@@ -184,11 +200,15 @@ def run(state_dir, should_stop, gimbal=None, http=None, clock=time.time, sleep=t
                                  "Is the drone on and linked to this remote?", camera=name,
                                  version=installed_version())
                 else:
-                    write_status(state_dir, "connected", f"Connected - {name}", camera=name,
-                                 version=installed_version())
+                    write_status(state_dir, "connected", f"Connected - {name}\n{_video_line(video)}", camera=name,
+                                 version=installed_version(), video=getattr(video, "state", None))
             sleep(POLL_INTERVAL)
     finally:
         gimbal.stop()
+        try:
+            video.stop()
+        except Exception:
+            log.exception("[VIDEO] stop failed")
         remote_log.detach(shipper)
     if updater.update_available.is_set():
         write_status(state_dir, "updating", "Updating the remote software...", camera=name)

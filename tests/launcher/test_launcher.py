@@ -142,6 +142,20 @@ def test_closing_obs_ends_the_launcher():
     assert ln.done and "closed" in said[-1]
 
 
+MK15 = Answer("standby", "This drone's video now comes from its MK15 remote.")
+
+
+def test_video_moved_to_the_mk15_stops_obs_and_waits_then_comes_back():
+    ln, fake, said, written = make(RUN1, MK15, MK15, RUN1)
+    ln.step()
+    assert ln.step() == core.CHECK_EVERY_S
+    assert not fake.running and fake.stops == 1 and not ln.done and "MK15" in said[-1]
+    ln.step()                                                       # still the MK15: nothing to start
+    assert fake.starts == 1
+    ln.step()                                                       # switched back to the laptop
+    assert fake.running and fake.starts == 2 and written[-1][0] == "rtmp://1.1.1.1:1935/"
+
+
 # ------------------------------------------------------------------ against a real central
 def test_discovery_against_running_central(tmp_path, aws):
     from tests.central.conftest import Central, serve
@@ -154,6 +168,9 @@ def test_discovery_against_running_central(tmp_path, aws):
         assert a.status == "running" and a.server.endswith(":1935/")
         assert a.stream_key == f"drone?user=publisher&pass={c.secrets.publish_password('acme')}"
         assert discovery.ask(config.LauncherConfig(base, "acme", "cam_drone", "agd_bad")).status == "refused"
+        c.registry.set_video_source("acme", "cam_drone", "remote")
+        assert discovery.ask(good).status == "standby"
+        c.registry.set_video_source("acme", "cam_drone", "laptop")
         c.ec2.stop_instances(InstanceIds=[ids["instance_id"]])
         assert discovery.ask(good).status == "waiting"
     finally:

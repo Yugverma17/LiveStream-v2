@@ -10,7 +10,7 @@ from typing import Optional
 
 @dataclass(frozen=True)
 class Answer:
-    status: str                     # "running", "waiting", "refused", "unreachable"
+    status: str                     # "running", "waiting", "standby", "refused", "unreachable"
     message: str
     server: Optional[str] = None    # rtmp://<ip>:1935/
     stream_key: Optional[str] = None
@@ -33,6 +33,9 @@ def ask(cfg, opener=urllib.request.urlopen, timeout=8):
     state = d.get("server_state")
     if state == "running" and d.get("server") and d.get("stream_key"):
         return Answer("running", f"Server online at {d['server']}", d["server"], d["stream_key"])
+    if state == "video_from_remote":
+        return Answer("standby", "This drone's video now comes from its MK15 remote, so this laptop "
+                                 "doesn't stream. (Agrocast can switch it back to the laptop.)")
     if state == "not_configured":
         return Answer("waiting", "The server isn't set up yet. Ask Agrocast to finish setting it up.")
     return Answer("waiting", f"The video server is {state or 'off'}. Waiting for it to start "
