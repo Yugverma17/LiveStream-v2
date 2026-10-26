@@ -772,8 +772,7 @@ async function adminPairingCode(id) {
 async function showDeviceLog(id) {
   try {
     const r = await api(`/devices/${id}/log`);
-    const text = r.lines.length ? r.lines.map(l => l.line).join('
-') : 'Nothing reported yet (it sends every few seconds while running).';
+    const text = r.lines.length ? r.lines.map(l => l.line).join('\n') : 'Nothing reported yet (it sends every few seconds while running).';
     openModal('MK15 log (newest last)', `<pre style="max-height:60vh;overflow:auto;white-space:pre-wrap;font-size:11px">${esc(text)}</pre>
       <div class="actions"><button class="btn small" onclick="showDeviceLog(${id})">Refresh</button></div>`);
   } catch (e) { toast(e.message, true); }
@@ -782,8 +781,8 @@ async function showDeviceLog(id) {
 function setVideoSource(cid, camId, sel) {
   const to = sel.value;
   const msg = to === 'remote'
-    ? 'Send this drone's video from its MK15 remote? The laptop stops streaming within about 30 s.'
-    : 'Send this drone's video from the laptop (OBS) again? The MK15 stops sending within about 30 s; then start the launcher.';
+    ? "Send this drone's video from its MK15 remote? The laptop stops streaming within about 30 s."
+    : "Send this drone's video from the laptop (OBS) again? The MK15 stops sending within about 30 s; then start the launcher.";
   if (!confirm(msg)) { sel.value = to === 'remote' ? 'laptop' : 'remote'; return; }
   act(() => api(`/clients/${enc(cid)}/cameras/${enc(camId)}/video-source`, 'POST', {source: to}),
       to === 'remote' ? 'Video now from the MK15' : 'Video now from the laptop');
