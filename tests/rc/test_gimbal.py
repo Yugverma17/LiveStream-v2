@@ -231,3 +231,30 @@ def test_zoom_buttons_keep_the_zoom_the_camera_reports_when_stopping():
     assert g.known_zoom == 2.7
     assert g.read_zoom() == 2.7                                            # camera silent on 0x18: last known
     assert g.reachable                                                     # zoom replies never count as silence
+
+
+def test_java_lists_and_enumerations_become_python_lists():
+    from rc.gimbal_agent.gimbal import _items
+
+    class JList:                               # like Collections$UnmodifiableRandomAccessList
+        def __init__(self, xs):
+            self.xs = xs
+
+        def toArray(self):
+            return list(self.xs)
+
+        def __iter__(self):
+            raise TypeError("'Collections$UnmodifiableRandomAccessList' object is not iterable")
+
+    class JEnum:
+        def __init__(self, xs):
+            self.xs = list(xs)
+
+        def hasMoreElements(self):
+            return bool(self.xs)
+
+        def nextElement(self):
+            return self.xs.pop(0)
+
+    assert _items(JList([1, 2])) == [1, 2] and _items(JEnum("ab")) == ["a", "b"]
+    assert _items(None) == [] and _items((3,)) == [3]

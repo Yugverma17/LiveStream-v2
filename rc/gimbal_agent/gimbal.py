@@ -35,17 +35,18 @@ def bind_to_drone_link(sock, prefix=LINK_PREFIX):
         from java import jclass               # Chaquopy: only inside the Agrocast Remote app
     except ImportError:
         return None, "not running inside the Android app"
+    problems = []
     try:
         try:
             app = jclass("com.chaquo.python.Python").getPlatform().getApplication()
         except Exception:
             app = jclass("android.app.ActivityThread").currentApplication()
         cm = app.getSystemService("connectivity")
-        for net in cm.getAllNetworks():
+        for net in _items(cm.getAllNetworks()):
             lp = cm.getLinkProperties(net)
             if lp is None:
                 continue
-            addrs = [la.getAddress().getHostAddress() for la in lp.getLinkAddresses()]
+            addrs = [la.getAddress().getHostAddress() for la in _items(lp.getLinkAddresses())]
             if any(a.startswith(prefix) for a in addrs):
                 pfd = jclass("android.os.ParcelFileDescriptor").fromFd(sock.fileno())
                 try:
@@ -53,17 +54,37 @@ def bind_to_drone_link(sock, prefix=LINK_PREFIX):
                 finally:
                     pfd.close()
                 return sock, f"Android network {lp.getInterfaceName()} ({', '.join(addrs)})"
+    except Exception as e:
+        problems.append(f"network binding: {e}")
+    try:
         NI = jclass("java.net.NetworkInterface")
-        for iface in NI.getNetworkInterfaces() or []:
-            for a in iface.getInetAddresses() or []:
+        for iface in _items(NI.getNetworkInterfaces()):
+            for a in _items(iface.getInetAddresses()):
                 ip = a.getHostAddress()
                 if ip.startswith(prefix):
                     new = socket.socket(socket.AF_INET, sock.type)     # UDP (gimbal) or TCP (video)
                     new.bind((ip, 0))
                     return new, f"source address {ip} on {iface.getName()}"
-        return None, f"no {prefix}x address on this device (is the drone link up?)"
     except Exception as e:
-        return None, f"failed: {e}"
+        problems.append(f"source address: {e}")
+    if problems:
+        return None, "failed: " + "; ".join(problems)
+    return None, f"no {prefix}x address on this device (is the drone link up?)"
+
+
+def _items(j):
+    """A Java array, List or Enumeration as a Python list (Chaquopy can't iterate them all:
+    "'Collections$UnmodifiableRandomAccessList' object is not iterable" on a real MK15)."""
+    if j is None:
+        return []
+    if hasattr(j, "hasMoreElements"):
+        out = []
+        while j.hasMoreElements():
+            out.append(j.nextElement())
+        return out
+    if hasattr(j, "toArray"):
+        return list(j.toArray())
+    return list(j)
 
 
 class Gimbal:
