@@ -85,21 +85,52 @@ class CameraCodec:
         return d[1] == 1
 
 
-def switch_to_h264(codec, max_kbps=3000):
-    """Ask the camera's main stream to send H.264 (same picture size, at most max_kbps).
-    Returns a short sentence for the log and the MK15 screen."""
-    spec = codec.query()
-    if spec is None:
+def switch_to_h264(codec, max_kbps=3000, settle_s=6.0, sleep=None):
+    """Ask the camera to send H.264 (same picture size, at most max_kbps) and check that it
+    really did: the ZR10 answers OK to the main stream (1) and carries on with H.265, so
+    then the recording (0) and sub (2) streams are tried too, since some cameras feed RTSP
+    from one of those. Returns a short sentence for the log and the MK15 screen."""
+    import time
+    sleep = sleep or time.sleep
+    specs = {}
+    for stream in (MAIN_STREAM, 0, 2):
+        spec = codec.query(stream)
+        if spec is not None:
+            specs[stream] = spec
+            log.info("[CODEC] stream %d (%s) now: %s %dx%d %d kbps %s fps", stream,
+                     {0: "recording", 1: "main", 2: "sub"}[stream], spec["codec"], spec["width"],
+                     spec["height"], spec["kbps"], spec["fps"])
+    if MAIN_STREAM not in specs:
         return "the camera didn't answer the codec question"
-    log.info("[CODEC] main stream now: %s %dx%d %d kbps %s fps", spec["codec"], spec["width"], spec["height"],
-             spec["kbps"], spec["fps"])
-    if spec["encoding"] == H264:
+    if specs[MAIN_STREAM]["encoding"] == H264:
         return "the camera already sends H.264"
-    w, h = (spec["width"], spec["height"]) if spec["width"] and spec["height"] else (1280, 720)
-    kbps = min(spec["kbps"] or max_kbps, max_kbps)
-    ok = codec.set_h264(w, h, kbps)
-    if ok:
-        log.info("[CODEC] camera switched its main stream to H.264 %dx%d %d kbps", w, h, kbps)
+    answers = []
+    for stream in (MAIN_STREAM, 0, 2):
+        spec = specs.get(stream)
+        if spec is None or spec["encoding"] == H264:
+            continue
+        w, h = (spec["width"], spec["height"]) if spec["width"] and spec["height"] else (1280, 720)
+        kbps = min(spec["kbps"] or max_kbps, max_kbps)
+        ok = codec.set_h264(w, h, kbps, stream=stream)
+        answers.append(ok)
+        log.info("[CODEC] stream %d -> H.264 %dx%d %d kbps: camera %s", stream, w, h, kbps,
+                 {True: "said OK", False: "refused", None: "did not answer"}[ok])
+        if stream == MAIN_STREAM and ok:
+            waited = 0.0
+            while waited < settle_s:                       # give the encoder a moment to restart
+                sleep(1.0)
+                waited += 1.0
+                now = codec.query(MAIN_STREAM)
+                if now and now["encoding"] == H264:
+                    log.info("[CODEC] main stream is H.264 now")
+                    return "switched the camera to H.264"
+    now = codec.query(MAIN_STREAM)
+    if now and now["encoding"] == H264:
         return "switched the camera to H.264"
-    log.warning("[CODEC] camera %s the switch to H.264", "refused" if ok is False else "did not answer")
-    return "the camera refused to switch to H.264" if ok is False else "the camera didn't answer the switch"
+    if True in answers:
+        log.warning("[CODEC] the camera said OK but still sends %s", now["codec"] if now else "H.265")
+        return ("the camera said OK but still sends H.265: set H.264 in the SIYI app, "
+                "or switch the drone off and on once")
+    if False in answers:
+        return "the camera refused to switch to H.264"
+    return "the camera didn't answer the switch"

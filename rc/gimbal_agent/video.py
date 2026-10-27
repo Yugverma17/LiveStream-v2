@@ -297,7 +297,7 @@ class VideoSender:
                     log.info("[VIDEO] %s", self._codec_result)
                     self._stop.wait(3.0)
                     continue
-                self._set("error", f"{e} ({self._codec_result})" if self._codec_result else f"{e}")
+                self._set("error", f"camera sends H.265: {self._codec_result}" if self._codec_result else f"{e}")
                 self._stop.wait(RETRY_S[-1])
             except (RtspError, OSError) as e:
                 self._close_camera()

@@ -325,11 +325,13 @@ def test_video_against_mediamtx(tmp_path):
 
 # ---------------------------------------------------------------------- H.265 camera (ZT6)
 class FakeCamUdp:
-    """The SIYI camera's UDP side: answers codec questions; H.265 until told otherwise."""
+    """The SIYI camera's UDP side, per stream type (0 recording, 1 main, 2 sub).
+    mode "apply": does what it is told (ZT6); "ignore": says OK, changes nothing (ZR10 seen
+    2026-10-27); "refuse": says no; "follows0": the live stream follows the recording one."""
 
-    def __init__(self, accept=True):
-        self.enc, self.accept, self.sent = 2, accept, []
-        self.reply = None
+    def __init__(self, mode="apply"):
+        self.enc = {0: 2, 1: 2, 2: 2}
+        self.mode, self.sent, self.reply = mode, [], None
 
     def settimeout(self, t):
         pass
@@ -338,12 +340,15 @@ class FakeCamUdp:
         from rc.gimbal_agent import siyi
         cmd, payload = siyi.parse_packet(data)
         self.sent.append((cmd, payload))
+        stream = payload[0]
         if cmd == 0x20:
-            body = bytes([1, self.enc]) + struct.pack("<HHH", 1920, 1080, 4000) + bytes([30])
+            body = bytes([stream, self.enc[stream]]) + struct.pack("<HHH", 1920, 1080, 4096) + bytes([30])
         else:
-            if self.accept:
-                self.enc = payload[1]
-            body = bytes([1, 1 if self.accept else 0])
+            if self.mode == "apply":
+                self.enc[stream] = payload[1]
+            elif self.mode == "follows0" and stream == 0:
+                self.enc[0] = self.enc[1] = payload[1]
+            body = bytes([stream, 0 if self.mode == "refuse" else 1])
         self.reply = siyi.build_packet(cmd, body, 0)
 
     def recvfrom(self, n):
@@ -356,16 +361,28 @@ class FakeCamUdp:
         pass
 
 
-def test_h265_camera_is_switched_to_h264_keeping_its_size_at_a_mobile_bitrate():
+def switch(mode):
     from rc.gimbal_agent.camera_codec import CameraCodec, switch_to_h264
-    cam = FakeCamUdp()
-    codec = CameraCodec(sock_factory=lambda: cam, link_binder=None)
-    assert codec.query()["codec"] == "H.265"
-    assert switch_to_h264(codec) == "switched the camera to H.264"
-    assert cam.sent[-1] == (0x21, bytes([1, 1]) + struct.pack("<HHH", 1920, 1080, 3000) + bytes(1))
-    assert switch_to_h264(codec) == "the camera already sends H.264"
-    refusing = FakeCamUdp(accept=False)
-    assert "refused" in switch_to_h264(CameraCodec(sock_factory=lambda: refusing, link_binder=None))
+    cam = FakeCamUdp(mode)
+    return switch_to_h264(CameraCodec(sock_factory=lambda: cam, link_binder=None), sleep=lambda s: None), cam
+
+
+def test_h265_camera_is_switched_to_h264_keeping_its_size_at_a_mobile_bitrate():
+    result, cam = switch("apply")
+    assert result == "switched the camera to H.264"
+    sets = [p for c, p in cam.sent if c == 0x21]
+    assert sets == [bytes([1, 1]) + struct.pack("<HHH", 1920, 1080, 3000) + bytes(1)]   # main only: it worked
+    from rc.gimbal_agent.camera_codec import CameraCodec, switch_to_h264
+    assert switch_to_h264(CameraCodec(sock_factory=lambda: cam, link_binder=None)) == "the camera already sends H.264"
+
+
+def test_camera_that_says_ok_but_keeps_h265_is_found_out_and_the_other_streams_are_tried():
+    result, cam = switch("ignore")                          # the ZR10
+    assert "said OK but still sends H.265" in result and "SIYI app" in result
+    assert sorted(p[0] for c, p in cam.sent if c == 0x21) == [0, 1, 2]
+    result, _ = switch("follows0")                          # live video fed from the recording stream
+    assert result == "switched the camera to H.264"
+    assert "refused" in switch("refuse")[0]
 
 
 def test_sender_asks_an_h265_camera_to_switch_then_streams():
