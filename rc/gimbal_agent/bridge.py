@@ -14,6 +14,8 @@ Safety rules, unchanged from the original gimbal_control.py:
 import logging
 import time
 
+from .link import CLEAR
+
 log = logging.getLogger("bridge")
 
 POLL_INTERVAL = 0.1
@@ -61,7 +63,10 @@ class Bridge:
             self.gimbal.send_set_attitude(att.get("yaw", 0), att.get("pitch", 0))
         measure = cmd.get("measure_temp")
         if measure:                       # the portal asked for the temperature at a point
-            r = self.gimbal.measure_point(measure.get("x", 0.5), measure.get("y", 0.5))
+            # Main view shows the normal camera: a temperature there would be of a point the
+            # pilot isn't looking at, so none is read (the portal doesn't ask either)
+            no_thermal = getattr(self.gimbal, "view", None) == "wide"
+            r = None if no_thermal else self.gimbal.measure_point(measure.get("x", 0.5), measure.get("y", 0.5))
             api.report_temperature(dict(r or {}, ok=bool(r), nx=measure.get("x"), ny=measure.get("y"),
                                         request_id=measure.get("request_id")))
         if cmd.get("image_type"):
@@ -119,10 +124,13 @@ class Bridge:
         extra = {}
         if model:
             detected = getattr(self.gimbal, "detected", None)
+            view = getattr(self.gimbal, "view", None)
             extra = {"model": model[0], "zoom_max": model[1], "thermal": model[2],
-                     "detected_model": detected[0] if detected else None}
+                     "detected_model": detected[0] if detected else None, "view": view}
             self.readouts += 1
-            if model[2] and self.readouts % SCENE_TEMP_EVERY == 0:
+            if model[2] and view == "wide":
+                extra.update(scene_max=CLEAR, scene_min=CLEAR)   # Main view: no temperatures shown
+            elif model[2] and self.readouts % SCENE_TEMP_EVERY == 0:
                 scene = self.gimbal.query_scene_temps()
                 if scene:
                     extra.update(scene_max=scene["max"], scene_min=scene["min"])

@@ -93,7 +93,7 @@ function attachGimbalDrag(camId){
     if(gimbalPressed.size===0&&gimbalInterval){clearInterval(gimbalInterval);gimbalInterval=null;}
     if(wasTap){
       gimbalFocusAt(camId,video,tapX,tapY);                         // focus there, on every camera
-      if(tempMode&&camIsThermal(camId))gimbalMeasureAt(camId,video,tapX,tapY);   // and read its temperature
+      if(tempMode&&camIsThermal(camId)&&viewHasThermal(camId))gimbalMeasureAt(camId,video,tapX,tapY);   // and read its temperature
     }
   }
   video.addEventListener('pointerup',endDrag);
@@ -251,7 +251,18 @@ let camView={};          // camera id -> last view chosen here (thermal / wide=M
 let camInfo={};          // camera id -> {model, zoom_max, thermal} actually in use
 let camReported={};      // camera id -> last readout from its MK15
 let tempMode=false;      // tap on the video measures temperature instead of focusing
+let camViewAt={};        // camera id -> when the view was picked here (the MK15 reports it ~1 s later)
 function camIsThermal(camId){return !!(camInfo[camId]&&camInfo[camId].thermal);}
+// The view the camera is in: the one just picked here, else what its MK15 reports (also when
+// it was picked in another browser), else '' (not known: treated like Thermal, as before)
+function currentView(camId){
+  const rep=(camReported[camId]||{}).view;
+  if(camView[camId]&&(!rep||Date.now()-(camViewAt[camId]||0)<4000))return camView[camId];
+  return rep||camView[camId]||'';
+}
+// Temperatures belong to the thermal picture only: none in Main ('wide'); in Both ('split')
+// only on the thermal part of the picture (see thermalPoint)
+function viewHasThermal(camId){return currentView(camId)!=='wide';}
 function chosenModel(camId){const c=camConfigs[camId];return (c&&c.camera_model)||'auto';}
 function showCameraInfo(camId,st){
   if(st)camReported[camId]=st;
@@ -287,8 +298,9 @@ function showCameraInfo(camId,st){
   if(thermal&&!tempMode&&!tempModeSetByUser)toggleTempMode(true);
   showViewState(camId);
   const scene=document.getElementById('thermal-scene');
-  if(scene)scene.textContent=(thermal&&rep.scene_max!=null&&rep.scene_min!=null)
-    ?`Hottest ${Number(rep.scene_max).toFixed(1)} °C · Coldest ${Number(rep.scene_min).toFixed(1)} °C`:'';
+  if(scene)scene.textContent=(thermal&&viewHasThermal(camId)&&rep.scene_max!=null&&rep.scene_min!=null)
+    ?`Hottest ${Number(rep.scene_max).toFixed(1)} °C · Coldest ${Number(rep.scene_min).toFixed(1)} °C`
+    :(thermal&&!viewHasThermal(camId)?'Temperatures: switch to Thermal or Both':'');
 }
 async function onCameraModelChange(){
   if(!selectedCamId)return;
@@ -310,7 +322,7 @@ function toggleTempMode(auto){
 }
 // The active view button lit; on a ZT6 the zoom controls only work in Main view
 function showViewState(camId){
-  const view=camView[camId]||'';
+  const view=currentView(camId);
   document.querySelectorAll('#thermal-views [data-view]').forEach(b=>b.classList.toggle('pressed',b.dataset.view===view));
   const info=camInfo[camId];
   const zoomBlocked=!!(info&&info.model==='ZT6'&&view&&view!=='wide');
@@ -322,7 +334,8 @@ function showViewState(camId){
 async function setThermalView(name){
   if(!currentIP||!currentKey||!selectedCamId){alert('Select a camera first.');return;}
   camView[selectedCamId]=name;
-  showViewState(selectedCamId);
+  camViewAt[selectedCamId]=Date.now();
+  showCameraInfo(selectedCamId);                 // view buttons, and temperatures only where thermal
   try{
     await fetch(edgeUrl(`gimbal_set_image_type`),{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({camera_id:selectedCamId,image_type:name})});
@@ -340,6 +353,20 @@ function tempMarker(wrap,x,y,text){
   setTimeout(()=>{m.remove();dot.remove();},10000);
   return m;
 }
+// Where the thermal picture sits in the ZT6's "Both" view, as fractions of the whole picture
+// (x0,y0 top-left, x1,y1 bottom-right). null = not known yet: no tap readings in Both.
+const SPLIT_THERMAL_AREA=null;
+// A point of the video (0..1 of the picture) as a point of the THERMAL picture, or null if
+// the tap isn't on it: Main has none, Both only its thermal part, Thermal all of it.
+function thermalPoint(camId,nx,ny){
+  if(nx<0||ny<0||nx>1||ny>1)return null;
+  const view=currentView(camId);
+  if(view==='wide')return null;
+  if(view!=='split')return {nx:nx,ny:ny};
+  const a=SPLIT_THERMAL_AREA;
+  if(!a||nx<a.x0||nx>a.x1||ny<a.y0||ny>a.y1)return null;
+  return {nx:(nx-a.x0)/(a.x1-a.x0),ny:(ny-a.y0)/(a.y1-a.y0)};
+}
 async function gimbalMeasureAt(camId,video,cssX,cssY){
   if(!currentIP||!currentKey||camId!==selectedCamId)return;
   const vw=video.videoWidth||1920, vh=video.videoHeight||1080;
@@ -347,8 +374,9 @@ async function gimbalMeasureAt(camId,video,cssX,cssY){
   // same letterbox mapping as focus: the point as a fraction of the actual picture
   const scale=Math.min(rect.width/vw,rect.height/vh);
   const offX=(rect.width-vw*scale)/2, offY=(rect.height-vh*scale)/2;
-  const nx=(cssX-offX)/(vw*scale), ny=(cssY-offY)/(vh*scale);
-  if(nx<0||ny<0||nx>1||ny>1)return;
+  const p=thermalPoint(camId,(cssX-offX)/(vw*scale),(cssY-offY)/(vh*scale));
+  if(!p)return;                                   // not on the thermal picture: no temperature
+  const nx=p.nx, ny=p.ny;
   const marker=tempMarker(video.parentElement,cssX,cssY,'measuring…');
   const last=document.getElementById('thermal-last');
   try{

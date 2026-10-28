@@ -319,3 +319,11 @@ def test_camera_choice_is_saved_and_sent_to_the_remote(client):
     post(client, "set_config", {"camera_id": "cam_drone", "camera_model": "ZT6"})
     assert get(client, "get_config", camera_id="cam_drone").json()["camera_model"] == "ZT6"
     assert get(client, "get_gimbal_cmd", camera_id="cam_drone").json()["camera_model"] == "ZT6"
+
+
+def test_view_is_passed_to_the_portal_and_temperatures_can_be_cleared(client):
+    post(client, "report_gimbal_status", {"camera_id": "cam_drone", "model": "ZT6", "thermal": True,
+                                          "scene_max": 52.3, "scene_min": 18.1, "view": "thermal"})
+    post(client, "report_gimbal_status", {"camera_id": "cam_drone", "view": "wide", "scene_max": None, "scene_min": None})
+    st = get(client, "get_gimbal_status", camera_id="cam_drone").json()
+    assert st["view"] == "wide" and st["scene_max"] is None and st["scene_min"] is None

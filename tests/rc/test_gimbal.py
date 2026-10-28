@@ -178,6 +178,9 @@ def test_view_switch_sends_the_image_type():
     g.set_image_type("thermal")
     g.set_image_type("nonsense")
     assert [p for p, _ in sock.sent] == [(siyi.SET_IMAGE_TYPE, bytes([7]))]      # ZT6 thermal main
+    assert g.view == "thermal"                       # remembered, for "temperatures only on thermal"
+    g.set_image_type("wide")
+    assert g.view == "wide"
 
 
 def test_camera_chosen_in_the_portal_wins_over_detection():
