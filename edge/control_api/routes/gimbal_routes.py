@@ -139,7 +139,11 @@ def build(store, live):
         data = data or {}
         if data.get("image_type") not in IMAGE_TYPES:
             error(400, f"image_type: {', '.join(IMAGE_TYPES)}")
-        live.set_one_shot("image_type", cam_of(data), data["image_type"])
+        cam = cam_of(data)
+        live.set_one_shot("image_type", cam, data["image_type"])
+        with live.lock:
+            # remembered in the readout: the AI worker follows with this picture's optics
+            live.gimbal_status[cam] = {**live.gimbal_status.get(cam, {}), "image_type": data["image_type"]}
         return {"status": "ok"}
 
     # ---------------------------------------------------------------- readout

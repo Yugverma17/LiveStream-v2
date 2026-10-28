@@ -16,6 +16,21 @@ class CameraOptics:
     vfov_1x: float = 44.1   # vertical, derived for the 16:9 sensor
 
 
+# Other cameras, picked from what the remote reports (model) and the portal's view switch.
+# ZT6 normal camera: 84.5 deg horizontal per SIYI's listing, 16:9. ZT6 thermal: 640x512 with a
+# 13 mm lens; 32.9 x 26.6 deg assumes the usual 12 um pixel pitch (SIYI does not list it).
+ZT6_NORMAL = CameraOptics(hfov_1x=84.5, vfov_1x=54.1)
+ZT6_THERMAL = CameraOptics(hfov_1x=32.9, vfov_1x=26.6)
+
+
+def optics_for(model, image_type):
+    """Optics of the MAIN picture for a camera model ("ZT6", ...) and view ("thermal", "wide",
+    "split" or None). Unknown models keep the ZR10 numbers the controller was tuned with."""
+    if model == "ZT6":
+        return ZT6_THERMAL if image_type == "thermal" else ZT6_NORMAL
+    return CameraOptics()
+
+
 @dataclass(frozen=True)
 class FollowParams:
     # ── Which controller runs ──
@@ -79,6 +94,48 @@ class FollowParams:
     reid_dist: float = 0.20            # appearance search radius (was 0.35)
     reid_update_interval: int = 12     # frames between refreshes of the target's signature
     lost_timeout: float = 3.5          # seconds truly missing before giving up
+
+    # ── Robustness additions (2026-10, branch ai-follow-robustness; unproven in flight) ──
+    # Command timing: comms pushes changes at once, the remote polls every 0.1 s, so a pulse can
+    # run up to ~0.2 s longer than asked. Every pulse is sized for that worst case.
+    cmd_overrun: float = 0.2
+    cmd_period: float = 0.1            # shortest pulse worth sending
+    # Anti-oscillation: the deadzone (as an angle) is never smaller than this share of the
+    # worst-case pulse, so one pulse can't jump the target past the far edge of the deadzone.
+    # Matters at high zoom, where the 6 deg/s floor x 0.2 s is a big part of the picture.
+    osc_margin: float = 0.6
+    deadzone_max: float = 0.40
+    # Confirm by camera motion seen in the video (global shift), not by the box moving.
+    confirm_shift_frac: float = 0.1    # share of the expected shift that proves the pulse landed
+    # Lead for moving targets: only with a velocity measured on a motion-compensated picture.
+    use_lead: bool = True
+    lead_min_speed: float = 0.03       # frame widths per second before lead is used
+    lead_max_step_frac: float = 0.35   # one pulse never turns more than this share of the view
+    lead_max_dur: float = 0.6
+    lead_speed_mult_max: float = 2.0   # lead may at most double the slider speed
+    # Gaps: a target unseen this long comes back as a fresh baseline (no stale confirm).
+    gap_rebaseline_s: float = 0.6
+    stream_gap_s: float = 1.0          # no frames this long = the stream paused
+    stale_correction_s: float = 0.5    # comms: a correction older than this is never re-sent
+    stale_giveup_s: float = 15.0       # comms: video stopped this long -> give up the target
+
+    # Target identity (locator)
+    gate_min: float = 0.08             # smallest accepted jump of the followed box (frame fraction)
+    gate_min_known: float = 0.04       # ... when the camera's own motion was measured
+    gate_sigma: float = 3.0
+    gate_size_mult: float = 1.0        # + this many box sizes
+    search_growth: float = 0.25        # search radius grows this much per second lost
+    search_max: float = 0.45
+    size_ratio_max: float = 2.0        # re-acquired box vs last size (relaxed after zoom changes)
+    zoom_settle_s: float = 2.5
+    ambiguity_ratio: float = 0.5       # nearest candidate must be this much closer than the next
+    reid_margin: float = 0.04          # best appearance must beat the next by this much
+    reid_update_min_sim: float = 0.5   # refresh the signature only if it still looks like itself
+    swap_patience: int = 3             # detections an off-track exact id must persist to be trusted
+    history_s: float = 3.0             # where each id was lately (seeds a selection we can't see)
+    cut_search: float = 0.25           # radius around the last position after a view switch/reconnect
+    small_box_frac: float = 0.05       # box height share below which the detector also looks at a crop
+    crop_frac: float = 0.33            # crop side as a share of the frame width
 
 
 DEFAULT_SLIDER = 22.0                  # mid-slider until the website's value arrives

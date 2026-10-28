@@ -59,7 +59,8 @@ def run(argv=None):
             time.sleep(0.005)
             continue
         last_seq = seq
-        pipeline.process(cv2.resize(frame, (W, H)), time.time())
+        pipeline.process(cv2.resize(frame, (W, H)), time.time(),
+                         generation=grabber.stream_generation(), src_shape=frame.shape)
 
     log.info("Stopping - saving session")
     api.save_session({

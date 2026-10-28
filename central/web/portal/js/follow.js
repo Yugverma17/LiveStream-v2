@@ -1,5 +1,5 @@
 // ── AUTO-FOLLOW ──
-let followState={following:false,targetId:null};
+let followState={following:false,targetId:null,state:null,lostUntil:0,lostId:null};
 let currentDetections={boxes:[],w:1920,h:1080};
 
 async function fetchDetections(){
@@ -17,8 +17,15 @@ async function fetchFollowStatus(){
     const r=await fetch(edgeUrl(`get_follow_status&camera_id=${selectedCamId}`));
     if(!r.ok)return;
     const st=await r.json();
+    const wasFollowing=followState.following, wasId=followState.targetId;
     followState.following=!!st.following;
     followState.targetId=st.target?st.target.track_id:null;
+    followState.state=st.state||null;
+    // the worker gave up (target gone too long): say so for a few seconds instead of just
+    // dropping the banner, so the operator knows to click the object again
+    if(wasFollowing&&!followState.following&&st.state==='lost'){
+      followState.lostUntil=Date.now()+5000;followState.lostId=wasId;
+    }
     updateFollowBanner();
     renderDetectionOverlay();
   }catch(e){}
@@ -51,18 +58,22 @@ function renderDetectionOverlay(){
 async function onDetectBoxClick(trackId,classId){
   if(!currentIP||!currentKey||!selectedCamId)return;
   if(!followEnabled)return;  // hard OFF — clicking a box does nothing while auto-follow is disabled
-  followState.following=true;followState.targetId=trackId;
+  followState.following=true;followState.targetId=trackId;followState.state='tracking';followState.lostUntil=0;
   updateFollowBanner();renderDetectionOverlay();
+  // where the clicked box was: the worker uses it if the track id changed in the meantime
+  const b=(currentDetections.boxes||[]).find(x=>Number(x.id)===trackId);
+  const box=b&&[b.x,b.y,b.w,b.h].every(v=>Number.isFinite(Number(v)))
+    ?{x:Number(b.x),y:Number(b.y),w:Number(b.w),h:Number(b.h)}:undefined;
   try{
     await fetch(edgeUrl(`set_follow_target`),{
       method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({camera_id:selectedCamId,track_id:trackId,class_id:classId})
+      body:JSON.stringify({camera_id:selectedCamId,track_id:trackId,class_id:classId,box})
     });
   }catch(e){}
 }
 async function stopFollow(camId){
   const cam=camId||selectedCamId;
-  followState.following=false;followState.targetId=null;
+  followState.following=false;followState.targetId=null;followState.state=null;followState.lostUntil=0;
   updateFollowBanner();renderDetectionOverlay();
   if(!currentIP||!currentKey||!cam)return;
   try{
@@ -74,17 +85,26 @@ async function stopFollow(camId){
 }
 // any manual gimbal input cancels follow (operator takes over)
 function cancelFollowOnManual(){ if(followState.following) stopFollow(); }
+function followBannerText(){
+  const id=followState.targetId!=null?followState.targetId:'';
+  if(!followState.following)return 'Lost object #'+(followState.lostId!=null?followState.lostId:'')+' - click it again';
+  if(followState.state==='searching')return 'Searching for object #'+id+'...';
+  if(followState.state==='holding')return 'Video paused - camera held';
+  return 'Following object #'+id;
+}
 function updateFollowBanner(){
+  const lostMsg=!followState.following&&Date.now()<followState.lostUntil;
   cameras.forEach(c=>{
     const banner=document.getElementById('follow-banner-'+c.id);
     if(!banner)return;
-    const show=followState.following&&c.id===selectedCamId;
+    const show=(followState.following||lostMsg)&&c.id===selectedCamId;
     banner.style.display=show?'flex':'none';
     if(show){
       const label=banner.querySelector('.fb-label');
-      if(label)label.textContent='Following object #'+(followState.targetId!=null?followState.targetId:'');
+      if(label)label.textContent=followBannerText();
     }
   });
+  if(lostMsg)setTimeout(updateFollowBanner,Math.max(0,followState.lostUntil-Date.now())+50);
 }
 
 function gimbalSend(){
