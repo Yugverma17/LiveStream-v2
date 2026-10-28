@@ -298,6 +298,11 @@ class VideoSender:
                     self.camera = self._open_camera()
                     if self.camera is None:
                         continue
+                    if getattr(self.camera, "codec", "H264") == "H265" and self._may_try_codec():
+                        # direct H.264 has less delay than converting on the server: ask the camera
+                        # again first (a swapped camera, or one that drifted back to H.265)
+                        self._close_camera()
+                        raise UnsupportedCodec("the camera sends H.265")
                     self.queue.restart()
                 frame = self.camera.read_frame()
                 fails = 0
@@ -311,7 +316,7 @@ class VideoSender:
             except UnsupportedCodec as e:
                 self._close_camera()
                 now = self.clock()
-                if self._codec_tried_at is None or now - self._codec_tried_at >= 60.0:
+                if self._may_try_codec():
                     self._codec_tried_at = now
                     self._set("error", "the camera sends H.265 - asking it to switch to H.264...")
                     try:
@@ -321,8 +326,9 @@ class VideoSender:
                     log.info("[VIDEO] %s", self._codec_result)
                     if not self._codec_result.startswith(("switched", "the camera already")):
                         # it won't send H.264: send its H.265 as it is, the server converts it
+                        if not self.h265_passthrough:
+                            log.info("[VIDEO] sending the camera's H.265 as it is; the server converts it to H.264")
                         self.h265_passthrough = True
-                        log.info("[VIDEO] sending the camera's H.265 as it is; the server converts it to H.264")
                     self._stop.wait(3.0)
                     continue
                 self._set("error", f"camera sends H.265: {self._codec_result}" if self._codec_result else f"{e}")
@@ -334,6 +340,10 @@ class VideoSender:
                 self._set("camera", f"{e}")
                 self._stop.wait(RETRY_S[min(fails, len(RETRY_S) - 1)])
                 fails += 1
+
+    def _may_try_codec(self, every_s=60.0):
+        """Asking the camera to switch takes a few seconds: at most once a minute."""
+        return self._codec_tried_at is None or self.clock() - self._codec_tried_at >= every_s
 
     def _close_camera(self):
         cam, self.camera = self.camera, None

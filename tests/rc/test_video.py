@@ -546,3 +546,28 @@ def test_camera_that_wont_switch_is_sent_as_h265_to_its_own_path():
         assert pub.sent[2] == ("frame", True) and "converted on the server" in v.summary()
     finally:
         v.stop()
+
+
+def test_direct_h264_is_preferred_even_after_falling_back_to_conversion():
+    state = {"switched": False}
+
+    class SwitchableCam(FakeCam):          # sends H.265 until asked (a ZT6 swapped in for the ZR10)
+        def open(self):
+            self.codec = "H264" if state["switched"] else "H265"
+            if self.codec == "H265" and not self.allow_h265:
+                raise rtsp.UnsupportedCodec("the camera sends H265")
+            return self
+
+    FakePub.made = []
+    v = video.VideoSender(Targets(Server("http://1.1.1.1:5000", "k", "central", A)), camera_urls=["rtsp://cam/video1"],
+                          rtsp_factory=SwitchableCam, rtmp_factory=FakePub, connectors=[None],
+                          fix_codec=lambda: state.update(switched=True) or "switched the camera to H.264")
+    v.h265_passthrough = True                                  # it had fallen back to conversion earlier
+    v._stop.wait = lambda t: v._stop.is_set()
+    v.start()
+    try:
+        assert wait_for(lambda: FakePub.made and len(FakePub.made[0].sent) > 2)
+        assert state["switched"] and FakePub.made[0].key == "drone?user=publisher&pass=a"   # straight to drone
+        assert FakePub.made[0].codec == "H264"
+    finally:
+        v.stop()
