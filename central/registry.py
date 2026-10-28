@@ -222,7 +222,10 @@ class Registry:
         if not server or server["client_id"] != client_id:
             raise ValueError("that server does not belong to this client")
         with self._tx() as db:
-            db.execute("INSERT INTO cameras (client_id, camera_id, name, stream, server_id) VALUES (?,?,?,?,?) "
+            # a new drone sends its video from its MK15 (no laptop); a drone already set up keeps
+            # its setting (the control room can still switch one back to the laptop)
+            db.execute("INSERT INTO cameras (client_id, camera_id, name, stream, server_id, video_source) "
+                       "VALUES (?,?,?,?,?,'remote') "
                        "ON CONFLICT (client_id, camera_id) DO UPDATE SET name=excluded.name, "
                        "stream=excluded.stream, server_id=excluded.server_id",
                        (client_id, camera_id, (name or camera_id).strip()[:80], stream, server_id))

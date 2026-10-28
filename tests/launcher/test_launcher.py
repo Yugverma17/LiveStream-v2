@@ -161,6 +161,7 @@ def test_discovery_against_running_central(tmp_path, aws):
     from tests.central.conftest import Central, serve
     c = Central(tmp_path, *aws)
     ids = c.setup_client()
+    c.post("/admin/api/clients/acme/cameras/cam_drone/video-source", {"source": "laptop"})   # the laptop fallback
     base, server = serve(c.app)
     try:
         good = config.LauncherConfig(base, "acme", "cam_drone", ids["launcher_token"])

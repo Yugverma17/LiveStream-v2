@@ -35,6 +35,7 @@ def embedded_config(exe_bytes):
 
 def test_admin_downloads_a_working_drone_pc_setup(central):
     central.setup_client()
+    central.post("/admin/api/clients/acme/cameras/cam_drone/video-source", {"source": "laptop"})   # fallback path
     fake_launcher(central)
     pc = device(central, "launcher")
     r = central.http.get(f"/admin/api/devices/{pc['id']}/setup.exe")
@@ -169,9 +170,9 @@ def test_new_client_gets_a_pc_file_and_mk15_for_every_camera(central):
     central.post("/admin/api/clients", {"id": "acme", "plan": "live", "cameras": 2})
     central.post("/admin/api/clients/acme/provision")
     for cam in ("cam_drone", "cam_drone2"):
-        assert kinds_for(central, "acme", cam) == ["launcher", "remote"]
+        assert kinds_for(central, "acme", cam) == ["remote"]
     labels = sorted(d["label"] for d in central.registry.devices("acme"))
-    assert labels == ["Drone 1 MK15", "Drone 1 PC", "Drone 2 MK15", "Drone 2 PC"]
+    assert labels == ["Drone 1 MK15", "Drone 2 MK15"]                      # no PC: video comes from the MK15
     assert central.http.get("/api/agent/manifest").status_code == 200          # remote code published too
 
 
@@ -182,11 +183,11 @@ def test_a_camera_added_later_gets_its_own_too(central):
     r = central.post("/admin/api/clients/acme/cameras", {"camera_id": "cam_drone2", "name": "Drone 2",
                                                          "stream": "drone2", "server_id": server["id"]})
     assert r.status_code == 200
-    assert kinds_for(central, "acme", "cam_drone2") == ["launcher", "remote"]
+    assert kinds_for(central, "acme", "cam_drone2") == ["remote"]
     # adding the same camera again doesn't make duplicates
     central.post("/admin/api/clients/acme/cameras", {"camera_id": "cam_drone2", "name": "Drone 2",
                                                      "stream": "drone2", "server_id": server["id"]})
-    assert kinds_for(central, "acme", "cam_drone2") == ["launcher", "remote"]
+    assert kinds_for(central, "acme", "cam_drone2") == ["remote"]
 
 
 def test_existing_cameras_get_theirs_at_start_up_and_old_entries_do_not_count(central):
@@ -195,7 +196,19 @@ def test_existing_cameras_get_theirs_at_start_up_and_old_entries_do_not_count(ce
     reg.add_camera("acme", "cam_drone9", "Drone 9", "drone9", reg.servers("acme")[0]["id"])
     reg.add_device("acme", "cam_drone9", "launcher", "old r9", "hash-without-nonce")   # pre-feature entry
     central.app.state.ops.setup.ensure_all()
-    assert kinds_for(central, "acme", "cam_drone9") == ["launcher", "remote"]
+    assert kinds_for(central, "acme", "cam_drone9") == ["remote"]
     before = len(reg.devices("acme"))
     central.app.state.ops.setup.ensure_all()                     # nothing new the second time
     assert len(reg.devices("acme")) == before
+
+
+def test_new_drones_send_video_from_their_mk15_and_keep_a_chosen_setting(central):
+    central.login()
+    central.post("/admin/api/clients", {"id": "acme", "plan": "live", "cameras": 1})
+    server = central.post("/admin/api/clients/acme/provision").json()["servers"][0]
+    assert central.registry.camera("acme", "cam_drone")["video_source"] == "remote"
+    # switched back to the laptop by hand: re-adding the camera keeps that choice
+    central.registry.set_video_source("acme", "cam_drone", "laptop")
+    central.post("/admin/api/clients/acme/cameras", {"camera_id": "cam_drone", "name": "Drone 1",
+                                                     "stream": "drone", "server_id": server["id"]})
+    assert central.registry.camera("acme", "cam_drone")["video_source"] == "laptop"

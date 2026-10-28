@@ -10,6 +10,7 @@ def ask(central, kind, token, client="acme", camera="cam_drone"):
 
 def test_remote_gets_current_ip_and_key(central):
     ids = central.setup_client()
+    central.post("/admin/api/clients/acme/cameras/cam_drone/video-source", {"source": "laptop"})   # fallback path
     r = ask(central, "remote", ids["remote_token"])
     assert r.status_code == 200
     body = r.json()
@@ -20,6 +21,7 @@ def test_remote_gets_current_ip_and_key(central):
 
 def test_launcher_gets_rtmp_ingest(central):
     ids = central.setup_client(stream="field1")
+    central.post("/admin/api/clients/acme/cameras/cam_drone/video-source", {"source": "laptop"})   # fallback path
     body = ask(central, "launcher", ids["launcher_token"]).json()
     assert body["server_state"] == "running" and body["stream"] == "field1"
     assert body["server"].startswith("rtmp://") and body["server"].endswith(":1935/")
@@ -51,7 +53,7 @@ def test_video_source_rejects_unknown_values_and_cameras(central):
                         {"source": "drone"}).status_code == 400
     assert central.post("/admin/api/clients/acme/cameras/cam_nope/video-source",
                         {"source": "remote"}).status_code == 400
-    assert central.registry.camera("acme", "cam_drone")["video_source"] == "laptop"
+    assert central.registry.camera("acme", "cam_drone")["video_source"] == "remote"      # the default, unchanged
 
 
 def test_stopped_server_says_so_without_ip_or_key(central):
@@ -102,3 +104,10 @@ def test_install_command_is_complete(central):
     cmd = ids["install"]["install_command"]
     assert cmd == (f"curl -fsSL https://central.test/api/agent/install.sh | bash -s -- "
                    f"acme cam_drone {ids['remote_token']}")
+
+
+def test_a_new_drone_sends_from_its_mk15_by_default(central):
+    ids = central.setup_client(stream="field1")
+    body = ask(central, "remote", ids["remote_token"]).json()
+    assert body["video_source"] == "remote" and body["ingest_url"].startswith("rtmp://")
+    assert ask(central, "launcher", ids["launcher_token"]).json()["server_state"] == "video_from_remote"

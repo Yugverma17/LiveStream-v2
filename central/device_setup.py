@@ -25,15 +25,16 @@ class DeviceSetup:
         self.agent_releases = agent_releases
 
     def ensure_for_camera(self, client_id, camera_id, actor="automatic"):
-        """Every camera has one drone PC and one MK15 ready in the client's portal. Makes
-        whichever is missing (old entries that can't be downloaded don't count)."""
+        """Every camera has its MK15 ready (made if missing; old entries that can't be paired
+        don't count). Video comes from the MK15, so no drone PC is made any more: one can still
+        be added by hand in the control room, as a fallback."""
         cam = self.registry.camera(client_id, camera_id)
         if not cam:
             return []
         active = [d for d in self.registry.devices(client_id)
                   if d["camera_id"] == camera_id and not d["revoked_at"] and self.registry.device_nonce(d["id"])]
         made = []
-        for kind, suffix in (("launcher", "PC"), ("remote", "MK15")):
+        for kind, suffix in (("remote", "MK15"),):
             if not any(d["kind"] == kind for d in active):
                 dev, _ = self.create_device(client_id, camera_id, kind, f"{cam['name']} {suffix}")
                 self.registry.log(actor, "add_device", client_id, f"{kind} #{dev['id']} {camera_id} (automatic)")

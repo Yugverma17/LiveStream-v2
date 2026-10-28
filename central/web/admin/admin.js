@@ -340,8 +340,8 @@ function renderClientBlocks() {
       <td>${esc((c.servers.find(s => s.id === k.server_id) || {}).instance_id || '')}</td>
       <td><select onchange="setVideoSource('${cid}', '${esc(k.camera_id)}', this)"
             title="Who sends this drone's video to the server. The other one stops within about 30 s.">
-        <option value="laptop"${k.video_source === 'remote' ? '' : ' selected'}>Laptop (OBS)</option>
-        <option value="remote"${k.video_source === 'remote' ? ' selected' : ''}>MK15 remote</option>
+        <option value="remote"${k.video_source === 'laptop' ? '' : ' selected'}>MK15 remote</option>
+        <option value="laptop"${k.video_source === 'laptop' ? ' selected' : ''}>Laptop (OBS) - fallback</option>
       </select></td></tr>`).join('');
   const devs = c.devices.map(d => `<tr><td>${d.kind === 'remote' ? 'MK15 remote' : 'OBS laptop'}</td><td>${esc(d.label)}</td>
       <td>${esc(d.camera_id)}</td><td>${d.revoked_at ? '<span class="dim">revoked</span>' : esc(ago(d.last_seen))}</td>
@@ -735,7 +735,7 @@ function openDevice(cid) {
   openModal(`New device for ${PAGE.name}`, `
     <div class="form-grid">
       <label>Device<select id="dv-kind"><option value="remote">MK15 remote (gimbal control)</option>
-        <option value="launcher">OBS laptop (one-click streaming)</option></select></label>
+        <option value="launcher">OBS laptop (fallback only)</option></select></label>
       <label>Camera<select id="dv-cam">${PAGE.cameras.map(k => `<option value="${esc(k.camera_id)}">${esc(k.name)} (${esc(k.stream)})</option>`).join('')}</select></label>
       <label>Label<input id="dv-label" placeholder="e.g. RC #2"></label>
     </div>
