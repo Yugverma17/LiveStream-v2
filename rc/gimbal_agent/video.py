@@ -36,7 +36,9 @@ CAMERA_URLS = ("rtsp://192.168.144.25:8554/main.264",     # ZR10, A8 mini, A2 mi
                "rtsp://192.168.144.25:8554/video1")       # ZT6, ZT30, ZR30
 CHECK_EVERY_S = 30.0          # ask central where to send (new IP, laptop/MK15 switch)
 RETRY_S = (2.0, 5.0, 10.0)    # waits after failures in a row
-MAX_LAG_MS = 1500             # upload this far behind the camera: skip to the next keyframe
+MAX_LAG_MS = 500              # upload this far behind the camera: skip to the next keyframe
+                              # (was 1500: the picture could trail the camera by 1.5 s, which
+                              # made aiming the gimbal feel slow)
 STATS_EVERY_S = 30.0
 
 

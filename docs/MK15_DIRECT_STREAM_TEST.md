@@ -35,7 +35,7 @@ What it does about blurry / pausing video:
 - The camera's own H.264 is passed on unchanged (no decoding, no re-encoding): camera
   quality, almost no CPU, so the MK15's own screen keeps running smoothly.
 - Reading the camera never waits for the internet: a slow upload can't freeze the camera stream.
-- If the upload falls more than 1.5 s behind, the waiting frames are skipped and sending
+- If the upload falls more than 0.5 s behind, the waiting frames are skipped and sending
   resumes at the next keyframe (a short jump instead of a growing delay or grey smears).
 - Frames that lost a piece on the way from the camera are never sent (no smears).
 - Every 30 s the MK15's log (control room -> device -> Log) says: camera fps, sent fps, Mbps,
@@ -59,7 +59,7 @@ What else it copes with, each tested against two real mediamtx 1.9 + ffmpeg
 | Picture changes (Main / Thermal / Both, other size) | a fresh stream on the server, about 1 s gap |
 | Camera sends H.265 (now or after a view switch) | asks the camera for H.264, then carries on |
 | Camera can't be switched to H.264 (bard's ZR10 says OK and keeps H.265) | sends its H.265 as it is to `<stream>_h265`; the server converts it to H.264 into `<stream>` (`edge/transcode.py`, started by mediamtx; GPU if there is one). MK15 shows "sending ... (H.265, converted on the server)" |
-| Upload slower than the camera's bitrate | skips to the next keyframe, never more than 1.5 s behind; logged as "skipped N frames" |
+| Upload slower than the camera's bitrate | skips to the next keyframe, never more than 0.5 s behind; logged as "skipped N frames" |
 | Wrong / changed publish password | "the server refused the video"; resumes when discovery gives the right one |
 | Camera with B-frames | decode/display times kept apart (one glitch when first seen) |
 | Wi-Fi takes the camera's traffic | camera connection tied to the drone link (as the gimbal) |

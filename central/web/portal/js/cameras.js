@@ -129,6 +129,15 @@ function switchStream(camId,type){
 }
 
 // ── CONNECT ──
+// Show each frame as soon as it can be decoded: the browser's own jitter buffer adds delay
+// (worse for aiming the gimbal than an occasional rough frame). Older browsers have neither.
+function lowLatencyReceiver(receiver){
+  try{
+    if(!receiver)return;
+    if('jitterBufferTarget' in receiver)receiver.jitterBufferTarget=0;
+    else if('playoutDelayHint' in receiver)receiver.playoutDelayHint=0;
+  }catch(e){}
+}
 async function connectCamera(cam){
   const type=camStreamType[cam.id]||'raw';
   const path=type==='ai'?cam.ai_stream:cam.stream;
@@ -150,13 +159,14 @@ async function connectCamera(cam){
     ]});
     streamPCs[cam.id]=pc;
     const ms=new MediaStream();video.srcObject=ms;
-    pc.ontrack=evt=>{ms.addTrack(evt.track);video.play().catch(()=>{});setStreamLive(cam.id,true);};
+    pc.ontrack=evt=>{lowLatencyReceiver(evt.receiver);ms.addTrack(evt.track);video.play().catch(()=>{});setStreamLive(cam.id,true);};
     pc.oniceconnectionstatechange=()=>{
       if(pc.iceConnectionState==='disconnected'||pc.iceConnectionState==='failed'){
         setStreamLive(cam.id,false);setTimeout(()=>connectCamera(cam),5000);
       }
     };
     pc.addTransceiver('video',{direction:'recvonly'});pc.addTransceiver('audio',{direction:'recvonly'});
+    if(pc.getReceivers)pc.getReceivers().forEach(lowLatencyReceiver);
     const offer=await pc.createOffer();await pc.setLocalDescription(offer);
     await new Promise(res=>{
       if(pc.iceGatheringState==='complete'){res();return;}

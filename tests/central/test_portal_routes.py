@@ -278,3 +278,58 @@ def test_recording_uses_the_received_stream_not_a_canvas(central):
     rec = js[js.index("// ── RECORDING ──"):js.index("// ── SNAPSHOT ──")]
     assert "captureStream" not in rec and "requestAnimationFrame" not in rec
     assert "srcObject" in rec and rec.index("video/webm") < rec.index("video/mp4") and "REC_PART_MS" in rec
+
+
+def test_relay_does_not_ask_aws_on_every_command(central):
+    ids = central.setup_client()
+    portal_login(central)
+    url = f"/api/portal/edge/{ids['server_id']}/set_gimbal_cmd"
+    assert central.http.post(url, json={"pan": 10}, headers=H).status_code == 200
+    calls = []
+    real = central.fleet.ec2
+
+    class Counting:
+        def __getattr__(self, name):
+            calls.append(name)
+            return getattr(real, name)
+    central.fleet.ec2 = Counting()
+    for _ in range(5):
+        assert central.http.post(url, json={"pan": 10}, headers=H).status_code == 200
+    assert calls == []                              # Fleet(cache_s=0) here: only the relay's own view
+
+
+def test_relay_that_cannot_reach_the_edge_looks_the_server_up_again(central):
+    ids = central.setup_client()
+    portal_login(central)
+    url = f"/api/portal/edge/{ids['server_id']}/get_cameras"
+    assert central.http.get(url).status_code == 200
+    ip = central.edge.forwards[-1]["ip"]
+    central.edge.down.add(ip)
+    forgotten = []
+    central.fleet.forget = forgotten.append
+    assert central.http.get(url).status_code == 502
+    assert forgotten == [ids["instance_id"]]
+
+
+def test_portal_js_parses_as_es2017(central):
+    """A real parser, where installed (pip install esprima): catches what the text check can't."""
+    import re
+    esprima = pytest.importorskip("esprima")
+    page = central.http.get("/portal/").text
+    for s in re.findall(r'src="(js/[a-z]+\.js)"', page):
+        esprima.parseScript(central.http.get(f"/portal/{s}").text)
+
+
+def test_gimbal_commands_go_out_at_once_and_are_kept_alive_every_300_ms(central):
+    js = central.http.get("/portal/js/gimbal.js").text + central.http.get("/portal/js/follow.js").text
+    assert "GIMBAL_MIN_PULSE_MS=150;" in js and "GIMBAL_KEEPALIVE_MS=300;" in js
+    assert "setInterval(gimbalSend,150)" not in js and js.count("setInterval(gimbalSend,GIMBAL_KEEPALIVE_MS)") == 2
+    assert "client:GIMBAL_CLIENT,seq" in js and "showControlDelay(st.control)" in js     # control delay readout
+    assert 'id="gimbal-delay"' in central.http.get("/portal/").text
+
+
+def test_video_receivers_ask_for_the_smallest_buffer_where_the_browser_can(central):
+    js = central.http.get("/portal/js/cameras.js").text
+    fn = js[js.index("function lowLatencyReceiver"):js.index("async function connectCamera")]
+    assert "'jitterBufferTarget' in receiver" in fn and "'playoutDelayHint' in receiver" in fn and "try{" in fn
+    assert "lowLatencyReceiver(evt.receiver)" in js and "getReceivers().forEach(lowLatencyReceiver)" in js

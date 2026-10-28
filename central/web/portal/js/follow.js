@@ -110,10 +110,14 @@ function updateFollowBanner(){
 function gimbalSend(){
   if(!currentIP||!currentKey||!selectedCamId)return;
   const{pan,tilt,zoom}=gimbalRecompute();
+  const seq=++gimbalSeq, t0=performance.now();
+  gimbalSent[seq]={half:null};
+  delete gimbalSent[seq-100];
+  gimbalLastSent={pan,tilt,zoom,cam:selectedCamId};gimbalLastSentAt=Date.now();
   fetch(edgeUrl(`set_gimbal_cmd`),{
     method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({camera_id:selectedCamId,pan,tilt,zoom})
-  }).catch(()=>{});
+    body:JSON.stringify({camera_id:selectedCamId,pan,tilt,zoom,client:GIMBAL_CLIENT,seq})
+  }).then(r=>{if(r.ok&&gimbalSent[seq])gimbalSent[seq].half=(performance.now()-t0)/2;}).catch(()=>{});
 }
 function gimbalPress(dir,btn){
   if(!selectedCamId){alert('Select a camera first.');return;}
@@ -121,8 +125,8 @@ function gimbalPress(dir,btn){
   gimbalPressed.add(dir);
   gimbalPressStart[dir]=Date.now();
   if(btn)btn.classList.add('pressed');
-  gimbalSend();
-  if(!gimbalInterval)gimbalInterval=setInterval(gimbalSend,150);
+  gimbalSend();                                   // at once on press, then a keep-alive while held
+  if(!gimbalInterval)gimbalInterval=setInterval(gimbalSend,GIMBAL_KEEPALIVE_MS);
 }
 function gimbalRelease(dir,btn){
   if(!gimbalPressed.has(dir))return; // avoid duplicate stop-sends from leave+up firing together

@@ -6,6 +6,11 @@ Fault isolation:
   * one edge down    -> only its row shows unreachable; probes run in parallel, each
                         with its own timeout, so a dead server doesn't slow the page;
   * no API key yet   -> the edge isn't probed; everything else still shows.
+
+The portal's relay to an edge (every gimbal command) never waits for AWS: relay_view() gives
+the last state/IP seen and refreshes it in the background (at once when a relay couldn't
+reach the edge: relay_failed()). describe_instances can take a second or more; it used to
+run on the command path every time the 5 s cache ran out.
 """
 
 import logging
@@ -18,13 +23,19 @@ from .cloud import CloudError
 
 log = logging.getLogger("status")
 
+RELAY_REFRESH_S = 5.0          # the relay's state/IP is looked up again (in the background) this often
+
 
 class StatusService:
-    def __init__(self, registry, fleet, secrets, edge, probe_cache_s=3.0, clock=time.time):
+    def __init__(self, registry, fleet, secrets, edge, probe_cache_s=3.0, clock=time.time,
+                 relay_refresh_s=RELAY_REFRESH_S):
         self.registry, self.fleet, self.secrets, self.edge = registry, fleet, secrets, edge
         self.probe_cache_s = probe_cache_s
+        self.relay_refresh_s = relay_refresh_s
         self.clock = clock
         self._probes = {}                       # server id -> (ts, result)
+        self._relay = {}                        # server id -> (ts, view) for the portal's relay
+        self._refreshing = set()                # server ids with a background lookup running
         self._lock = threading.Lock()
         self._pool = ThreadPoolExecutor(max_workers=16, thread_name_prefix="edge-probe")
 
@@ -51,6 +62,51 @@ class StatusService:
 
     def server_view(self, server):
         return self.server_views([server])[server["id"]]
+
+    # ---------------------------------------------------------------- the portal's relay
+    def relay_view(self, server):
+        """server_view() for the relay, without waiting on AWS: the last view seen, looked up
+        again in the background once older than relay_refresh_s. Asks AWS here only the first
+        time, or when the server wasn't running (a stopped server has no commands to delay)."""
+        now = self.clock()
+        with self._lock:
+            hit = self._relay.get(server["id"])
+        if hit is None:
+            return self._refresh_relay(server)
+        old = now - hit[0] >= self.relay_refresh_s
+        if old and (hit[1]["state"] != "running" or not hit[1]["ip"]):
+            return self._refresh_relay(server)
+        if old:
+            self._refresh_relay_soon(server)
+        return hit[1]
+
+    def relay_failed(self, server):
+        """The edge didn't answer at its known IP (stopped? new IP?): look again now, in the
+        background, so the next request uses the right answer."""
+        self.fleet.forget(server["instance_id"])
+        self._refresh_relay_soon(server)
+
+    def _refresh_relay(self, server):
+        view = self.server_view(server)
+        with self._lock:
+            self._relay[server["id"]] = (self.clock(), view)
+        return view
+
+    def _refresh_relay_soon(self, server):
+        with self._lock:
+            if server["id"] in self._refreshing:
+                return
+            self._refreshing.add(server["id"])
+
+        def job():
+            try:
+                self._refresh_relay(server)
+            except Exception:
+                log.exception("relay: looking up server %s failed", server["id"])
+            finally:
+                with self._lock:
+                    self._refreshing.discard(server["id"])
+        self._pool.submit(job)
 
     # ---------------------------------------------------------------- edge probes
     def edge_health(self, server_id, ip, client_id):

@@ -103,7 +103,7 @@ def build(registry, status, secrets, edge, signer, throttle, cookie_secure):
         server = registry.server(server_id)
         if not server or server["client_id"] != client_id:
             error(404, "no such server")
-        view = status.server_view(server)
+        view = status.relay_view(server)                # last known: never waits for AWS
         if view["state"] != "running" or not view["ip"]:
             error(503, f"server is {view['state']}")
         try:
@@ -112,14 +112,15 @@ def build(registry, status, secrets, edge, signer, throttle, cookie_secure):
             error(503, "try again shortly")
         if not key:
             error(503, "server not configured yet")
-        return view["ip"], key
+        return server, view["ip"], key
 
     def relay(client_id, server_id, method, port, path, query, body, content_type, timeout):
-        # blocking (AWS lookup + HTTP to the edge): always run in the thread pool
-        ip, key = target(client_id, server_id)
+        # blocking (HTTP to the edge; AWS only on a first request): always run in the thread pool
+        server, ip, key = target(client_id, server_id)
         try:
             code, ctype, content = edge.forward(method, ip, port, path, query, body, content_type, key, timeout)
         except EdgeUnreachable:
+            status.relay_failed(server)                 # stopped or a new IP: look again now
             error(502, "cannot reach the server")
         return Response(content=content, status_code=code, media_type=relay_type(ctype))
 

@@ -327,3 +327,72 @@ def test_view_is_passed_to_the_portal_and_temperatures_can_be_cleared(client):
     post(client, "report_gimbal_status", {"camera_id": "cam_drone", "view": "wide", "scene_max": None, "scene_min": None})
     st = get(client, "get_gimbal_status", camera_id="cam_drone").json()
     assert st["view"] == "wide" and st["scene_max"] is None and st["scene_min"] is None
+
+
+# ---------------------------------------------------------------- long-poll (the remote hears commands at once)
+import threading  # noqa: E402
+import time  # noqa: E402
+
+
+def test_without_wait_the_poll_answers_at_once_as_before(client):
+    start = time.time()
+    for _ in range(3):
+        c = get(client, "get_gimbal_cmd", camera_id="cam_drone").json()
+    assert time.time() - start < 0.5 and c["pan"] == 0 and c["held"] < 0.1
+
+
+def test_a_waiting_poll_answers_as_soon_as_a_command_arrives(client):
+    get(client, "get_gimbal_cmd", camera_id="cam_drone", wait=0.8)       # first poll: at once
+    start = time.time()
+    c = get(client, "get_gimbal_cmd", camera_id="cam_drone", wait=0.4).json()
+    assert 0.35 <= time.time() - start < 0.8 and c["pan"] == 0           # nothing new: waited
+    threading.Timer(0.2, lambda: post(client, "set_gimbal_cmd", {"camera_id": "cam_drone", "pan": 40})).start()
+    start = time.time()
+    c = get(client, "get_gimbal_cmd", camera_id="cam_drone", wait=1.0).json()
+    took = time.time() - start
+    assert c["pan"] == 40 and 0.15 <= took < 0.6 and abs(c["held"] - took) < 0.2
+
+
+def test_anything_new_since_the_last_poll_answers_at_once(client):
+    get(client, "get_gimbal_cmd", camera_id="cam_drone", wait=0.5)
+    post(client, "gimbal_center", {"camera_id": "cam_drone"})            # one-shots
+    start = time.time()
+    assert get(client, "get_gimbal_cmd", camera_id="cam_drone", wait=1.0).json()["center"] is True
+    post(client, "set_follow_cmd", {"camera_id": "cam_drone", "pan": 5})  # follow
+    assert get(client, "get_gimbal_cmd", camera_id="cam_drone", wait=1.0).json()["follow"]["pan"] == 5
+    post(client, "stop_follow", {"camera_id": "cam_drone"})
+    assert get(client, "get_gimbal_cmd", camera_id="cam_drone", wait=1.0).json()["follow"]["active"] is False
+    post(client, "set_follow_cmd", {"camera_id": "cam_drone", "active": False})   # still not following:
+    assert get(client, "get_gimbal_cmd", camera_id="cam_drone", wait=0.3).json()["held"] >= 0.25  # no wake-up
+    start = time.time()
+    post(client, "set_gimbal_cmd", {"camera_id": "other", "pan": 9})     # another drone: not ours
+    assert time.time() - start < 0.5
+    c = get(client, "get_gimbal_cmd", camera_id="cam_drone", wait=0.3).json()
+    assert c["center"] is False and c["held"] >= 0.25
+
+
+def test_wait_is_capped_and_the_remote_light_stays_on(client):
+    get(client, "get_gimbal_cmd", camera_id="cam_drone")
+    start = time.time()
+    get(client, "get_gimbal_cmd", camera_id="cam_drone", wait=30)
+    assert time.time() - start < 1.5                                     # MAX_WAIT_S, not 30 s
+    seen = client.app.state.live.remote_seen["cam_drone"]
+    assert time.time() - seen < 0.3                                      # stamped when it answered
+
+
+def test_control_delay_from_the_portals_stamp_to_the_remote_applying_it(client):
+    r = post(client, "set_gimbal_cmd", {"camera_id": "cam_drone", "pan": 10, "client": "pabc", "seq": 7}).json()
+    ts = r["cmd"]["ts"]
+    assert "control" not in get(client, "get_gimbal_status", camera_id="cam_drone").json()
+    get(client, "get_gimbal_cmd", camera_id="cam_drone", applied_ts=repr(ts), applied_at=repr(ts + 0.085))
+    st = get(client, "get_gimbal_status", camera_id="cam_drone").json()
+    assert st["control"] == {"client": "pabc", "seq": 7, "received": ts, "applied": ts + 0.085, "delay_ms": 85}
+    # an older portal (no stamp), or nonsense: still answered, nothing claimed
+    r = post(client, "set_gimbal_cmd", {"camera_id": "cam_drone", "pan": 1, "client": ["x"], "seq": True}).json()
+    get(client, "get_gimbal_cmd", camera_id="cam_drone", applied_ts=repr(r["cmd"]["ts"]),
+        applied_at=repr(r["cmd"]["ts"] + 0.05))
+    st = get(client, "get_gimbal_status", camera_id="cam_drone").json()
+    assert st["control"]["client"] is None and st["control"]["delay_ms"] == 50
+    for junk in ({"applied_ts": "x", "applied_at": "1"}, {"wait": "nan"}, {"wait": "inf"}, {"wait": "-3"}):
+        r = get(client, "get_gimbal_cmd", camera_id="cam_drone", **junk)
+        assert r.status_code == 200 and r.json()["held"] < 0.2              # answered, at once

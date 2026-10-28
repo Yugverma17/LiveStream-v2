@@ -199,6 +199,13 @@ class LiveState:
         self.session = {"active": False, "start": 0}
         self.worker_heartbeats = {}      # cam -> {ts, ...info}
         self.remote_seen = {}            # cam -> ts of the remote's last command poll
+        # Long-poll (GET /get_gimbal_cmd?wait=..): a counter per camera, bumped by anything the
+        # remote must hear about at once (command, one-shot, follow), the counter the remote saw
+        # at its last poll, and the waiting polls to wake.
+        self.cmd_version = {}
+        self.remote_version = {}
+        self._waiters = {}               # cam -> set of callables (thread-safe wake-ups)
+        self.applied = {}                # cam -> when the remote applied the latest command
 
     def pop_one_shot(self, kind, cam, default=None):
         with self.lock:
@@ -207,3 +214,29 @@ class LiveState:
     def set_one_shot(self, kind, cam, value):
         with self.lock:
             self.one_shot[kind][cam] = value
+        self.changed(cam)
+
+    # ---------------------------------------------------------------- long-poll
+    def changed(self, cam):
+        """Something new for this camera's remote: answer its waiting poll now."""
+        with self.lock:
+            self.cmd_version[cam] = self.cmd_version.get(cam, 0) + 1
+            waiters = list(self._waiters.get(cam, ()))
+        for wake in waiters:
+            try:
+                wake()
+            except Exception:                # a poll that just ended (its loop closed)
+                pass
+
+    def pending(self, cam):
+        """True if something changed since the remote's last poll (or it never polled)."""
+        with self.lock:
+            return self.remote_version.get(cam) != self.cmd_version.get(cam, 0)
+
+    def add_waiter(self, cam, wake):
+        with self.lock:
+            self._waiters.setdefault(cam, set()).add(wake)
+
+    def remove_waiter(self, cam, wake):
+        with self.lock:
+            self._waiters.get(cam, set()).discard(wake)

@@ -213,24 +213,29 @@ def test_zt6_views_are_the_normal_and_thermal_camera_types():
 
 # ---------------------------------------------------------------- ZT6 zoom readout (seen on the real camera)
 def test_impossible_zoom_reading_is_ignored_and_the_confirmed_zoom_shown():
-    sock = FakeSocket([reply(siyi.ABSOLUTE_ZOOM, bytes([3, 5])),          # slider 3.5x accepted
-                       reply(siyi.CURRENT_ZOOM, bytes([15, 4]))])          # then "15.4x" on a 6x camera
+    sock = FakeSocket([reply(siyi.ABSOLUTE_ZOOM, bytes([3, 5]))])         # slider 3.5x accepted
     g = Gimbal(sock=sock, link_binder=None)
     g.chosen = siyi.MODELS_BY_NAME["ZT6"]
     g.send_absolute_zoom(3.5)
+    g.poll_replies()
     assert g.known_zoom == 3.5
+    sock.replies.append(reply(siyi.CURRENT_ZOOM, bytes([15, 4])))         # then "15.4x" on a 6x camera
     assert g.read_zoom() == 3.5                                            # not 15.4, not 6
     sock.replies.append(reply(siyi.CURRENT_ZOOM, bytes([4, 0])))          # a sane reading is used
     assert g.read_zoom() == 4.0 and g.known_zoom == 4.0
 
 
 def test_zoom_buttons_keep_the_zoom_the_camera_reports_when_stopping():
-    sock = FakeSocket([reply(siyi.MANUAL_ZOOM, siyi.u16(10)),             # zoom in starts at 1.0x
-                       reply(siyi.MANUAL_ZOOM, siyi.u16(27))])            # stop: ended at 2.7x
+    sock = FakeSocket()
     g = Gimbal(sock=sock, link_binder=None)
     g.chosen = siyi.MODELS_BY_NAME["ZT6"]
     g.send_zoom(1)
+    sock.replies.append(reply(siyi.MANUAL_ZOOM, siyi.u16(10)))            # zoom in starts at 1.0x
+    g.poll_replies()
+    assert g.known_zoom == 1.0
     g.send_zoom(0)
+    sock.replies.append(reply(siyi.MANUAL_ZOOM, siyi.u16(27)))            # stop: ended at 2.7x
+    g.poll_replies()
     assert g.known_zoom == 2.7
     assert g.read_zoom() == 2.7                                            # camera silent on 0x18: last known
     assert g.reachable                                                     # zoom replies never count as silence
@@ -261,3 +266,118 @@ def test_java_lists_and_enumerations_become_python_lists():
 
     assert _items(JList([1, 2])) == [1, 2] and _items(JEnum("ab")) == ["a", "b"]
     assert _items(None) == [] and _items((3,)) == [3]
+
+
+# ---------------------------------------------------------------- control socket: never waits for the camera
+class Clock:
+    def __init__(self, t=0.0):
+        self.t = t
+
+    def __call__(self):
+        return self.t
+
+
+def test_motion_and_zoom_go_out_on_the_control_socket_without_waiting():
+    q, c, clock = FakeSocket(), FakeSocket(), Clock()
+    g = Gimbal(sock=q, ctl_sock=c, link_binder=None, clock=clock)
+    g.chosen = siyi.MODELS_BY_NAME["ZT6"]
+    g.send_speed(10, 0)
+    g.send_zoom(1)
+    g.send_absolute_zoom(9)                      # capped to the ZT6's 6x
+    g.send_center()
+    assert q.sent == [] and [p[0] for p, _ in c.sent] == [siyi.GIMBAL_SPEED, siyi.MANUAL_ZOOM,
+                                                          siyi.ABSOLUTE_ZOOM, siyi.CENTER]
+    assert c.timeout is None                     # never told to wait
+    c.replies += [reply(siyi.GIMBAL_SPEED, b"\x01"), reply(siyi.MANUAL_ZOOM, siyi.u16(23)),
+                  reply(siyi.ABSOLUTE_ZOOM, b"\x01")]
+    g.poll_replies()
+    assert g.known_zoom == 6.0 and c.timeout == 0 and g._pending == {}
+
+
+def test_a_missing_zoom_answer_is_logged_after_a_while_not_waited_for(caplog):
+    import logging
+    caplog.set_level(logging.INFO, logger="gimbal")
+    c, clock = FakeSocket(), Clock(10.0)
+    g = Gimbal(sock=FakeSocket(), ctl_sock=c, link_binder=None, clock=clock)
+    g.send_zoom(1)
+    g.poll_replies()
+    assert "NO ACK" not in caplog.text
+    clock.t = 10.5
+    g.poll_replies()
+    assert caplog.text.count("NO ACK") == 1 and g._pending == {}
+    g.send_zoom(0)                               # "stop" without an answer: nothing to say
+    clock.t = 11.0
+    g.poll_replies()
+    assert caplog.text.count("NO ACK") == 1 and g.reachable
+
+
+def test_both_sockets_go_over_the_drone_link():
+    now = [100.0]
+    q, c = FakeSocket(), FakeSocket()
+    new_q, new_c = FakeSocket(), FakeSocket()
+    binder = Binder(lambda sock: (new_q, "source address 192.168.144.20") if sock is q
+                    else (new_c, "source address 192.168.144.20"))
+    g = Gimbal(sock=q, ctl_sock=c, link_binder=binder, clock=lambda: now[0])
+    for _ in range(3):
+        g.query_attitude()
+    assert binder.calls == [q, c] and g.sock is new_q and g.ctl is new_c and g.on_link
+    g.send_speed(5, 5)
+    assert new_c.sent and not new_q.sent and new_q.timeout == 0.05
+
+
+def test_control_socket_stays_put_if_only_it_cannot_be_bound():
+    now = [100.0]
+    q, c, new_q = FakeSocket(), FakeSocket(), FakeSocket()
+    binder = Binder(lambda sock: (new_q, "x") if sock is q else (None, "failed"))
+    g = Gimbal(sock=q, ctl_sock=c, link_binder=binder, clock=lambda: now[0])
+    for _ in range(3):
+        g.query_zoom()
+    assert g.sock is new_q and g.ctl is c and g.on_link
+
+
+
+def test_real_sockets_zoom_answer_is_read_while_a_query_waits_on_the_other_socket():
+    """Two real UDP sockets against a camera on this PC that answers queries slowly."""
+    import socket as sk
+    import threading
+    import time
+    cam = sk.socket(sk.AF_INET, sk.SOCK_DGRAM)
+    cam.bind(("127.0.0.1", 0))
+    cam.settimeout(0.2)
+    stop = threading.Event()
+
+    def camera():
+        while not stop.is_set():
+            try:
+                raw, addr = cam.recvfrom(256)
+            except OSError:
+                continue
+            cmd_id = siyi.parse_packet(raw)[0]
+            if cmd_id == siyi.MANUAL_ZOOM:
+                cam.sendto(reply(siyi.MANUAL_ZOOM, siyi.u16(25)), addr)
+            elif cmd_id == siyi.ACQUIRE_ATTITUDE:
+                late = reply(siyi.ACQUIRE_ATTITUDE, siyi.i16(10) + siyi.i16(20) + siyi.i16(0))
+                threading.Timer(0.25, cam.sendto, (late, addr)).start()       # a slow camera
+    t = threading.Thread(target=camera, daemon=True)
+    t.start()
+    g = Gimbal(addr=cam.getsockname(), link_binder=None)
+    try:
+        assert g.sock is not g.ctl
+        got = {}
+        q = threading.Thread(target=lambda: got.update(att=g.query_attitude()))
+        q.start()
+        time.sleep(0.05)                                           # the query is waiting now
+        start = time.time()
+        g.send_zoom(1)
+        while g.known_zoom is None and time.time() - start < 0.2:
+            g.poll_replies()
+            time.sleep(0.005)
+        assert g.known_zoom == 2.5 and time.time() - start < 0.2     # not after the slow query
+        q.join(2)
+        assert got["att"] == {"yaw": 1.0, "pitch": 2.0, "roll": 0.0}
+    finally:
+        stop.set()
+        t.join(1)
+        cam.close()
+        g.sock.close()
+        g.ctl.close()

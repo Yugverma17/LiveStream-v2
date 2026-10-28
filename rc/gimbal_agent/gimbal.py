@@ -1,12 +1,17 @@
 """The physical SIYI gimbal, reached over UDP on the drone's local network.
 
-Fire-and-forget for motion (a lost speed packet is replaced 0.1 s later), request/reply
-for readouts and for the commands whose ACK we log (zoom, focus) so "nothing happens"
-can be told apart from "the gimbal rejected it".
+Two sockets, so moving the camera never waits for the camera to answer:
+  * control (`ctl`): speed, centre, angle and zoom, fire-and-forget (a lost speed packet is
+    replaced 0.1 s later). The zoom replies (they carry the zoom reached) are picked up by
+    poll_replies(), which never waits: the control loop calls it every cycle;
+  * queries (`sock`): request/reply for readouts and for the commands whose answer we log
+    (focus, view switch), so "nothing happens" can be told apart from "the gimbal rejected
+    it". Only the camera thread uses it (bridge.CameraWorker): each can take 0.3-2.4 s.
 """
 
 import logging
 import socket
+import threading
 import time
 
 from . import siyi
@@ -17,6 +22,7 @@ GIMBAL_ADDR = ("192.168.144.25", 37260)   # fixed for ZR10 / A8 mini / ZR30 via 
 LINK_PREFIX = "192.168.144."               # the MK15's own address on the drone link
 SILENT_BEFORE_LINK = 3                     # queries in a row with no reply before trying the link
 LINK_RETRY_S = 30.0
+ACK_WAIT_S = 0.3                           # a zoom reply later than this: logged as "no answer"
 
 
 def bind_to_drone_link(sock, prefix=LINK_PREFIX):
@@ -88,11 +94,16 @@ def _items(j):
 
 
 class Gimbal:
+    """`sock` for queries and `ctl` for control. Given only `sock` (tests), both use it."""
+
     def __init__(self, addr=GIMBAL_ADDR, sock=None, verify_reply_crc=True, link_binder=bind_to_drone_link,
-                 clock=time.time):
+                 clock=time.time, ctl_sock=None):
         self.addr = addr
+        self.ctl = ctl_sock or sock or socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock = sock or socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.settimeout(0.05)
+        self._lock = threading.RLock()      # state shared by the control loop and the camera thread
+        self._pending = {}                  # cmd id -> (sent at, on reply, on no reply): zoom acks
         self.seq = siyi.Sequencer()
         self.verify_reply_crc = verify_reply_crc
         self.bad_replies = 0                # replies dropped for a bad CRC or shape
@@ -113,6 +124,10 @@ class Gimbal:
         return self.silent < SILENT_BEFORE_LINK
 
     def _answered(self, ok):
+        with self._lock:
+            self._answered_locked(ok)
+
+    def _answered_locked(self, ok):
         if ok:
             if not self.ever_answered or self.silent >= SILENT_BEFORE_LINK:
                 log.info("[GIMBAL] camera answering%s", " (over the drone link)" if self.on_link else "")
@@ -127,32 +142,87 @@ class Gimbal:
         if (self.silent >= SILENT_BEFORE_LINK and not self.on_link and self.link_binder
                 and (self.link_tried_at is None or now - self.link_tried_at >= LINK_RETRY_S)):
             self.link_tried_at = now
+            shared = self.ctl is self.sock
             sock, how = self.link_binder(self.sock)
             if sock is None:
                 log.warning("[LINK] can't tie camera traffic to the drone link: %s", how)
                 return
-            if sock is not self.sock:
-                try:
-                    self.sock.close()
-                except Exception:                   # only tidying up the old socket
-                    pass
-                self.sock = sock
-                self.sock.settimeout(0.05)
+            self.sock = self._replace(self.sock, sock, 0.05)
+            if shared:
+                self.ctl = self.sock
+            else:                                   # the control socket goes the same way
+                ctl, ctl_how = self.link_binder(self.ctl)
+                if ctl is None:
+                    log.warning("[LINK] control traffic still on the default network: %s", ctl_how)
+                else:
+                    self.ctl = self._replace(self.ctl, ctl, None)
             self.on_link = True
             log.info("[LINK] camera traffic now goes over %s", how)
 
+    @staticmethod
+    def _replace(old, new, timeout):
+        if new is not old:
+            try:
+                old.close()
+            except Exception:                       # only tidying up the old socket
+                pass
+            if timeout is not None:
+                new.settimeout(timeout)
+        return new
+
     # ---------------------------------------------------------------- transport
     def _packet(self, cmd_id, payload):
-        return siyi.build_packet(cmd_id, payload, self.seq.next())
+        with self._lock:
+            seq = self.seq.next()
+        return siyi.build_packet(cmd_id, payload, seq)
 
     def _send(self, cmd_id, payload):
+        """Control socket, no waiting."""
         try:
-            self.sock.sendto(self._packet(cmd_id, payload), self.addr)
+            self.ctl.sendto(self._packet(cmd_id, payload), self.addr)
         except OSError as e:
             log.warning("Gimbal send error: %s", e)
 
+    def _send_acked(self, cmd_id, payload, on_reply, on_silence):
+        """Control socket, no waiting: the reply (or its absence) is handled by poll_replies()."""
+        with self._lock:
+            self._pending[cmd_id] = (self.clock(), on_reply, on_silence)
+        self._send(cmd_id, payload)
+
+    def poll_replies(self, limit=32):
+        """Read whatever replies wait on the control socket, without waiting, and say when an
+        expected one didn't come. Called by the control loop every cycle."""
+        ctl, got = self.ctl, []
+        try:
+            ctl.settimeout(0)
+            for _ in range(limit):
+                raw, _ = ctl.recvfrom(256)
+                parsed = siyi.parse_packet(raw, self.verify_reply_crc)
+                if parsed is None:
+                    self.bad_replies += 1
+                else:
+                    got.append(parsed)
+        except (socket.timeout, OSError):          # (BlockingIOError is an OSError): nothing more
+            pass
+        finally:
+            if ctl is self.sock:                    # one shared socket (tests): back to its query timeout
+                ctl.settimeout(0.05)
+        now = self.clock()
+        for cmd_id, data in got:            # (speed acks and the like: nothing to do)
+            with self._lock:
+                entry = self._pending.pop(cmd_id, None)
+            if entry:
+                self._answered(True)        # as before: a zoom answer counts, its silence doesn't
+                entry[1](data)
+        with self._lock:
+            late = [k for k, (sent, _, _) in self._pending.items() if now - sent > ACK_WAIT_S]
+            late = [self._pending.pop(k) for k in late]
+        for _, _, on_silence in late:
+            on_silence()
+
     def _query(self, cmd_id, payload=b"", timeout=0.3, readout=True):
-        """Send and wait for the reply with the same command id; None on timeout.
+        """Send and wait for the reply with the same command id; None on timeout. Query socket:
+        the camera thread only.
         readout=False: a command that may simply not be acknowledged (focus on a camera
         without autofocus, zoom/view acks): its silence says nothing about the camera."""
         self.sock.settimeout(timeout)
@@ -246,20 +316,27 @@ class Gimbal:
         self._send(siyi.GIMBAL_SPEED, siyi.speed_payload(yaw_speed, pitch_speed))
 
     def send_zoom(self, direction):
+        """Zoom buttons. Never waits: the reply (it carries the zoom at that moment, so after
+        "stop" where the zoom ended up) is read by poll_replies()."""
         direction = siyi.clamp(int(direction), -1, 1)
-        # the reply carries the zoom at that moment: after "stop" that is where the zoom ended up
-        ack = siyi.decode_zoom_ack(self._query(siyi.MANUAL_ZOOM, siyi.manual_zoom_payload(direction), timeout=0.08,
-                                               readout=False))
-        if ack is not None:
-            self.known_zoom = ack
-        if direction == 0:
+
+        def on_reply(data):
+            ack = siyi.decode_zoom_ack(data)
             if ack is not None:
-                log.info("[ZOOM] stopped at %.1fx", ack)
-            return
-        if ack is None:
-            log.info("[ZOOM] cmd=%+d NO ACK from gimbal (not reaching it, or firmware doesn't ack 0x05)", direction)
-        else:
-            log.info("[ZOOM] cmd=%+d ACK zoom_multiple=%.1fx", direction, ack)
+                self.known_zoom = ack
+            if direction == 0:
+                if ack is not None:
+                    log.info("[ZOOM] stopped at %.1fx", ack)
+            elif ack is None:
+                on_silence()
+            else:
+                log.info("[ZOOM] cmd=%+d ACK zoom_multiple=%.1fx", direction, ack)
+
+        def on_silence():
+            if direction:
+                log.info("[ZOOM] cmd=%+d NO ACK from gimbal (not reaching it, or firmware doesn't ack 0x05)",
+                         direction)
+        self._send_acked(siyi.MANUAL_ZOOM, siyi.manual_zoom_payload(direction), on_reply, on_silence)
 
     def send_center(self):
         self._send(siyi.CENTER, siyi.center_payload())
@@ -277,12 +354,15 @@ class Gimbal:
         self._send(siyi.SET_ATTITUDE, siyi.attitude_payload(yaw_deg, pitch_deg))
 
     def send_absolute_zoom(self, level):
+        """Zoom slider. Never waits: the reply is read by poll_replies()."""
         # never above what this camera can do: a ZT6 (6x digital) ignores a request for 10x
         level = min(float(level), self.zoom_max)
-        ack = self._query(siyi.ABSOLUTE_ZOOM, siyi.absolute_zoom_payload(level), timeout=0.15, readout=False)
-        if ack is not None:
+
+        def on_reply(ack):
             self.known_zoom = level
-        log.info("[ZOOM] slider %.1fx: %s", level, f"camera answered {ack.hex()}" if ack is not None else "NO ANSWER")
+            log.info("[ZOOM] slider %.1fx: camera answered %s", level, ack.hex())
+        self._send_acked(siyi.ABSOLUTE_ZOOM, siyi.absolute_zoom_payload(level), on_reply,
+                         lambda: log.info("[ZOOM] slider %.1fx: NO ANSWER", level))
 
     def read_zoom(self):
         """The current zoom for the readout. A ZT6 answers the "current zoom" request (0x18)

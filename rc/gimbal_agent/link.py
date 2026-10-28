@@ -18,14 +18,24 @@ class EdgeApi:
         self.server = server
         self.camera_id = camera_id
         self.timeout = timeout
-        self.session = requests.Session()
+        self.session = requests.Session()               # reports (camera thread)
         self.session.headers["X-Api-Key"] = server.api_key
+        self.poll_session = requests.Session()          # command polls (poller thread)
+        self.poll_session.headers["X-Api-Key"] = server.api_key
 
-    def poll_cmd(self):
-        """Everything for this cycle, or None if the API didn't answer properly."""
+    def poll_cmd(self, wait=0.0, applied=None):
+        """Everything for this cycle, or None if the API didn't answer properly.
+        wait: the server may hold the poll open that long for something new (older servers
+        ignore it and answer at once). applied: (ts, server time) of the last command applied,
+        for the control-delay readout."""
+        params = {"camera_id": self.camera_id}
+        if wait:
+            params["wait"] = wait
+        if applied:
+            params["applied_ts"], params["applied_at"] = repr(float(applied[0])), repr(float(applied[1]))
         try:
-            r = self.session.get(f"{self.server.api_base}/get_gimbal_cmd",
-                                 params={"camera_id": self.camera_id}, timeout=self.timeout)
+            r = self.poll_session.get(f"{self.server.api_base}/get_gimbal_cmd", params=params,
+                                      timeout=self.timeout + wait)
             return r.json() if r.status_code == 200 else None
         except Exception:
             return None

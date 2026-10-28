@@ -152,7 +152,7 @@ def _video_line(video):
         return "Video: -"
 
 
-def run(state_dir, should_stop, gimbal=None, http=None, clock=time.time, sleep=time.sleep, video=None):
+def run(state_dir, should_stop, gimbal=None, http=None, clock=time.time, sleep=None, video=None):
     """Drive the gimbal until should_stop() or a new agent version is available.
     Returns "update" (the caller installs it and starts again) or "stopped"."""
     if not is_paired(state_dir):
@@ -168,7 +168,7 @@ def run(state_dir, should_stop, gimbal=None, http=None, clock=time.time, sleep=t
     updater = UpdateWatcher(cfg.central_url, client=cfg.client, **({"http": http} if http else {}))
     updater.start()
     link = ServerLink(Discovery(cfg, **({"http": http} if http else {})), cfg.camera_id)
-    bridge = Bridge(gimbal, link)
+    bridge = Bridge(gimbal, link).start()             # its poller and camera threads
     if video is None:
         from .video import VideoSender
         video = VideoSender(Discovery(cfg, **({"http": http} if http else {})),
@@ -182,7 +182,7 @@ def run(state_dir, should_stop, gimbal=None, http=None, clock=time.time, sleep=t
         while not should_stop() and not updater.update_available.is_set():
             now = clock()
             try:
-                bridge.step(now)
+                bridge.control(now)                   # never waits for the camera or the server
             except Exception:
                 log.exception("cycle failed - stopping the gimbal and carrying on")
                 bridge._failsafe_stop(now)
@@ -202,8 +202,12 @@ def run(state_dir, should_stop, gimbal=None, http=None, clock=time.time, sleep=t
                 else:
                     write_status(state_dir, "connected", f"Connected - {name}\n{_video_line(video)}", camera=name,
                                  version=installed_version(), video=getattr(video, "state", None))
-            sleep(POLL_INTERVAL)
+            if sleep is None:
+                bridge.wait_for_cmd(POLL_INTERVAL)    # at once when a command arrives
+            else:
+                sleep(POLL_INTERVAL)
     finally:
+        bridge.stop_threads()
         gimbal.stop()
         try:
             video.stop()

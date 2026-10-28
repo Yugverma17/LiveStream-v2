@@ -1,10 +1,19 @@
 """Manual camera control, one-shot actions, presets and the gimbal's live readout.
 
-The remote polls GET /get_gimbal_cmd every 0.1 s and gets everything for that cycle in
-one reply. One-shot actions (centre, focus, zoom/angle targets, save-preset) are popped
-on read, so each fires exactly once.
+The remote polls GET /get_gimbal_cmd and gets everything for that cycle in one reply.
+With ?wait=<s> (new remotes) the poll is held open until something changes (a command, a
+one-shot, a follow command) or `wait` runs out (at most MAX_WAIT_S), so a press in the
+portal reaches the remote at once instead of at its next 0.1 s poll; without `wait` it
+answers at once, as before. One-shot actions (centre, focus, zoom/angle targets,
+save-preset) are popped on read, so each fires exactly once.
+
+Control delay: the portal stamps each command with its own id and a sequence number, this
+server stamps when it got it ("ts"), and the remote says on its next poll when it applied
+it (?applied_ts=..&applied_at=.., this server's clock): get_gimbal_status shows the result.
 """
 
+import asyncio
+import math
 import time
 
 from fastapi import APIRouter, Depends
@@ -12,10 +21,13 @@ from fastapi import APIRouter, Depends
 from ..deps import DEFAULT_CAM, cam_of, clamp, error, json_body
 
 IMAGE_TYPES = ("thermal", "wide", "split")      # what the remote maps to SIYI image types
+MAX_WAIT_S = 1.0                                # longest a remote's poll is held open
+RECENT_CMDS = 50                                # commands remembered for the delay readout
 
 
 def build(store, live):
     r = APIRouter()
+    recent = {}                         # cam -> {ts: (client, seq)} of the latest commands
 
     @r.post("/set_gimbal_cmd")
     def set_gimbal_cmd(data=Depends(json_body)):
@@ -25,8 +37,16 @@ def build(store, live):
                "tilt": clamp(data.get("tilt", 0), -100, 100),
                "zoom": clamp(data.get("zoom", 0), -1, 1),
                "ts": time.time()}
+        stamp = _stamp(data)
+        cam = cam_of(data)
         with live.lock:
-            live.gimbal_cmds[cam_of(data)] = cmd
+            live.gimbal_cmds[cam] = cmd
+            if stamp:
+                mine = recent.setdefault(cam, {})
+                mine[cmd["ts"]] = stamp
+                while len(mine) > RECENT_CMDS:
+                    mine.pop(min(mine))
+        live.changed(cam)                       # a waiting poll answers now
         return {"status": "ok", "cmd": cmd}
 
     @r.post("/gimbal_center")
@@ -166,13 +186,56 @@ def build(store, live):
     @r.get("/get_gimbal_status")
     def get_gimbal_status(camera_id: str = DEFAULT_CAM):
         with live.lock:
-            return dict(live.gimbal_status.get(camera_id, {}))
+            st = dict(live.gimbal_status.get(camera_id, {}))
+            if camera_id in live.applied:
+                # the latest command the remote applied: who sent it (client, seq), when this
+                # server got it and when the remote applied it (this server's clock)
+                st["control"] = dict(live.applied[camera_id])
+        return st
+
+    def note_applied(camera_id, applied_ts, applied_at):
+        """The remote applied the command this server stamped `applied_ts`, at `applied_at`."""
+        applied_ts, applied_at = _number(applied_ts), _number(applied_at)
+        if applied_ts is None or applied_at is None or applied_ts <= 0 or applied_at <= 0:
+            return
+        with live.lock:
+            client, seq = recent.get(camera_id, {}).get(applied_ts, (None, None))
+            live.applied[camera_id] = {"client": client, "seq": seq, "received": applied_ts,
+                                       "applied": applied_at,
+                                       "delay_ms": round(max(0.0, applied_at - applied_ts) * 1000)}
 
     # ---------------------------------------------------------------- the remote's poll
     @r.get("/get_gimbal_cmd")
-    def get_gimbal_cmd(camera_id: str = DEFAULT_CAM):
+    async def get_gimbal_cmd(camera_id: str = DEFAULT_CAM, wait: str = None, applied_ts: str = None,
+                             applied_at: str = None):
+        # (all optional and read leniently: a bad value never costs the remote its commands)
+        arrived = time.time()
+        note_applied(camera_id, applied_ts, applied_at)
         with live.lock:
-            live.remote_seen[camera_id] = time.time()     # "remote connected" status light
+            live.remote_seen[camera_id] = arrived         # "remote connected" status light
+        wait = min(max(_number(wait) or 0.0, 0.0), MAX_WAIT_S)
+        if wait > 0 and not live.pending(camera_id):
+            await _wait_for_change(camera_id, wait)
+        return answer(camera_id, arrived)
+
+    async def _wait_for_change(camera_id, wait):
+        loop, woke = asyncio.get_running_loop(), asyncio.Event()
+
+        def wake():                                       # called from any thread
+            loop.call_soon_threadsafe(woke.set)
+        live.add_waiter(camera_id, wake)
+        try:
+            if not live.pending(camera_id):               # (it may have changed while signing up)
+                await asyncio.wait_for(woke.wait(), wait)
+        except asyncio.TimeoutError:
+            pass
+        finally:
+            live.remove_waiter(camera_id, wake)
+
+    def answer(camera_id, arrived):
+        with live.lock:
+            live.remote_seen[camera_id] = time.time()
+            live.remote_version[camera_id] = live.cmd_version.get(camera_id, 0)
             cmd = dict(live.gimbal_cmds.get(camera_id, {"pan": 0, "tilt": 0, "zoom": 0, "ts": 0}))
             cmd["center"] = live.one_shot["center"].pop(camera_id, False)
             for kind in ("focus", "zoom_target", "attitude_target", "save_preset_request", "measure_temp",
@@ -182,8 +245,28 @@ def build(store, live):
             # this server's clock: the "ts" values above are on it, so the remote judges how old a
             # command is against this, not its own clock (which may be off on an MK15)
             cmd["now"] = time.time()
+            cmd["held"] = cmd["now"] - arrived            # how long the poll was held open here
         # the camera picked in the portal for this drone ("auto" or absent: the remote detects it)
         cmd["camera_model"] = (store.config(camera_id) or {}).get("camera_model")
         return cmd
 
     return r
+
+
+def _number(text):
+    """A finite float from a query parameter, else None."""
+    try:
+        v = float(text)
+    except (TypeError, ValueError):
+        return None
+    return v if math.isfinite(v) else None
+
+
+def _stamp(data):
+    """(client, seq) the portal put on a command, or None (older portals send neither)."""
+    client, seq = data.get("client"), data.get("seq")
+    if not isinstance(client, str) or not client or len(client) > 40:
+        return None
+    if isinstance(seq, bool) or not isinstance(seq, int):
+        return None
+    return client, seq

@@ -1,6 +1,9 @@
 // ── GIMBAL CONTROL ──
 const GIMBAL_SPEED=60; // -100..100
-const GIMBAL_MIN_PULSE_MS=250; // guarantee quick taps hold long enough for the poll loop to see them
+const GIMBAL_MIN_PULSE_MS=150; // guarantee quick taps hold long enough for the remote to see them
+  // (was 250 while the remote polled every 0.1 s; it now hears each command at once)
+const GIMBAL_KEEPALIVE_MS=300; // while held: the same command again, so it never goes stale (1 s)
+const GIMBAL_MOVE_MIN_MS=80; // dragging: a changed speed goes out at once, at most this often
 const GIMBAL_DRAG_MAX_PX=100; // px of drag needed to reach full speed
 const GIMBAL_DRAG_DEADZONE_PX=22; // was 6 - far too tight for touch: a finger tap's contact
   // patch normally shifts more than 6px on its own, so real taps-to-focus were being
@@ -11,6 +14,38 @@ let gimbalPressed=new Set();
 let gimbalPressStart={};
 let gimbalInterval=null;
 let gimbalDragActive=false, gimbalDragPan=0, gimbalDragTilt=0;
+// Control delay: each command carries this page's id and a number; the server says when the
+// MK15 applied it (its own clock), this page measures its half of the trip to the server
+const GIMBAL_CLIENT='p'+Math.random().toString(36).slice(2,10);
+let gimbalSeq=0, gimbalSent={}, gimbalLastSent=null, gimbalLastSentAt=0, gimbalTrailing=null;
+let gimbalDelaySeq=null, gimbalDelayAt=0;
+function gimbalSameAsSent(c){
+  const s=gimbalLastSent;
+  return !!s&&s.pan===c.pan&&s.tilt===c.tilt&&s.zoom===c.zoom&&s.cam===selectedCamId;
+}
+// a drag changed the speed: send it now (at most every GIMBAL_MOVE_MIN_MS), not at the next keep-alive
+function gimbalSendChanged(){
+  if(gimbalSameAsSent(gimbalRecompute()))return;
+  const wait=GIMBAL_MOVE_MIN_MS-(Date.now()-gimbalLastSentAt);
+  if(wait<=0){gimbalSend();return;}
+  if(!gimbalTrailing)gimbalTrailing=setTimeout(()=>{gimbalTrailing=null;gimbalSendChanged();},wait);
+}
+// "Control delay: N ms" in the Gimbal tab, from the server's report (get_gimbal_status)
+function showControlDelay(control){
+  const el=document.getElementById('gimbal-delay');
+  if(!el)return;
+  const sent=control&&control.client===GIMBAL_CLIENT?gimbalSent[control.seq]:null;
+  if(sent&&sent.half!=null&&control.delay_ms!=null){
+    if(control.seq!==gimbalDelaySeq){
+      gimbalDelaySeq=control.seq;gimbalDelayAt=Date.now();
+      const toServer=Math.round(sent.half), toGimbal=Math.round(Number(control.delay_ms));
+      el.textContent=`Control delay: ${toServer+toGimbal} ms`;
+      el.title=`portal → server ${toServer} ms, server → gimbal ${toGimbal} ms`;
+    }
+  }else if(!gimbalDelaySeq||Date.now()-gimbalDelayAt>60000){
+    el.textContent='Control delay: move the camera to measure';el.title='';
+  }
+}
 
 function gimbalRecompute(){
   if(gimbalDragActive){
@@ -64,7 +99,7 @@ function attachGimbalDrag(camId){
     video.style.cursor='grabbing';
     setIndicator(startX,startY,0,0);
     gimbalSend();
-    if(!gimbalInterval)gimbalInterval=setInterval(gimbalSend,150);
+    if(!gimbalInterval)gimbalInterval=setInterval(gimbalSend,GIMBAL_KEEPALIVE_MS);
   });
   video.addEventListener('pointermove',(e)=>{
     if(!dragging||e.pointerId!==pointerId)return;
@@ -77,9 +112,10 @@ function attachGimbalDrag(camId){
     let tilt=-(dy/GIMBAL_DRAG_MAX_PX)*100; // drag up = tilt up, matches D-pad "up"
     if(Math.abs(dx)<GIMBAL_DRAG_DEADZONE_PX)pan=0;
     if(Math.abs(dy)<GIMBAL_DRAG_DEADZONE_PX)tilt=0;
-    gimbalDragPan=Math.max(-100,Math.min(100,pan));
-    gimbalDragTilt=Math.max(-100,Math.min(100,tilt));
+    gimbalDragPan=Math.round(Math.max(-100,Math.min(100,pan)));
+    gimbalDragTilt=Math.round(Math.max(-100,Math.min(100,tilt)));
     setIndicator(startX,startY,dx,dy);
+    gimbalSendChanged();
   });
   function endDrag(e){
     if(!dragging||(e&&e.pointerId!==pointerId))return;
@@ -171,6 +207,7 @@ async function fetchGimbalStatus(){
     if(!r.ok)return;
     const st=await r.json();
     showCameraInfo(selectedCamId,st);
+    showControlDelay(st.control);
     // a reading above the camera's maximum is not real (a ZT6 has reported 15.4x at 3.5x): skip it
     if(st.zoom!=null&&!gimbalZoomUserActive&&parseFloat(st.zoom)<=zoomMax()+0.05){
       const z=parseFloat(st.zoom);

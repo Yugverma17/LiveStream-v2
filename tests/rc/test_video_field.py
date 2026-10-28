@@ -195,7 +195,7 @@ def test_slow_upload_skips_frames_but_never_falls_behind_or_drops_the_stream(rig
         lags.append(q[-1].ts_ms - q[0].ts_ms if len(q) > 1 else 0)
         time.sleep(0.2)
     assert v.queue.dropped > 0                           # it skipped instead of piling up
-    assert max(lags) <= video.MAX_LAG_MS + 200           # never more than ~1.5 s behind the camera
+    assert max(lags) <= video.MAX_LAG_MS + 200           # never more than ~0.5 s behind the camera
     assert v.state == "sending" and edge_path()["ready"]
 
 

@@ -51,6 +51,7 @@ def build(live):
         with live.lock:
             live.follow_targets.pop(cam, None)
             live.follow_cmds[cam] = {"pan": 0, "tilt": 0, "active": False, "ts": time.time()}
+        live.changed(cam)                       # the remote hears it at once (long-poll)
         return {"status": "ok"}
 
     @r.get("/get_follow_target")
@@ -69,6 +70,7 @@ def build(live):
         if data.get("state") in FOLLOW_STATES:
             cmd["state"] = data["state"]
         with live.lock:
+            was_active = bool((live.follow_cmds.get(cam) or {}).get("active"))
             live.follow_cmds[cam] = cmd
             if not cmd["active"]:
                 # The worker lost or stopped the target: clear it, but only if the report is
@@ -77,6 +79,8 @@ def build(live):
                 cur = live.follow_targets.get(cam)
                 if cur and (reported is None or cur.get("track_id") == reported):
                     live.follow_targets.pop(cam, None)
+        if cmd["active"] or was_active:         # the remote hears it at once (long-poll); repeated
+            live.changed(cam)                   # "not following" reports don't wake it
         return {"status": "ok"}
 
     @r.get("/get_follow_status")

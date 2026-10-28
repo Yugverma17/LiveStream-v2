@@ -118,7 +118,7 @@ def test_connected_but_camera_silent_says_so_on_the_remote(tmp_path, monkeypatch
     (tmp_path / "agent.json").write_text(json.dumps(AGENT))
 
     class Api:
-        def poll_cmd(self):
+        def poll_cmd(self, wait=0.0, applied=None):
             return {"pan": 0, "tilt": 0, "zoom": 0, "ts": 0}
 
         def report_status(self, **kw):

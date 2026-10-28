@@ -70,8 +70,10 @@ class FakeApi:
         self.server = server or Server("http://1.2.3.4:5000", "k", "static")
         self.status = []
         self.presets = []
+        self.polls = []                     # (wait, applied) of each poll
 
-    def poll_cmd(self):
+    def poll_cmd(self, wait=0.0, applied=None):
+        self.polls.append((wait, applied))
         if not self.cmds:
             return None
         c = self.cmds.pop(0)

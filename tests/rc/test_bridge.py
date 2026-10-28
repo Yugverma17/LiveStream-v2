@@ -108,7 +108,15 @@ def test_readout_runs_at_most_once_a_second():
 
 
 def test_run_survives_a_failing_cycle_and_always_stops_at_the_end():
-    b, g, a = make(cmd(pan=20), RuntimeError("bad json"), cmd())
+    b, g, a = make()
+    b.last_pan = 20                 # moving
+    real, fails = b.control, iter([True])
+
+    def control(now):
+        if next(fails, False):
+            raise RuntimeError("bad json")
+        real(now)
+    b.control = control
     ticks = iter(range(3))
     clock = iter(NOW + i * 0.1 for i in range(100))
     b.run(should_stop=lambda: next(ticks, None) is None, clock=lambda: next(clock), sleep=lambda s: None)
@@ -218,3 +226,203 @@ def test_clear_is_sent_as_null_and_missing_values_are_left_out():
     api.session.post = lambda url, json=None, timeout=None: sent.append(json)
     api.report_status(yaw=1.0, zoom=None, view="wide", scene_max=CLEAR, scene_min=CLEAR, model=None)
     assert sent == [{"camera_id": "cam_drone", "yaw": 1.0, "view": "wide", "scene_max": None, "scene_min": None}]
+
+
+# ---------------------------------------------------------------- control never waits (Phase 1 delay fix)
+import threading  # noqa: E402
+import time  # noqa: E402
+
+from rc.gimbal_agent import bridge as bridge_mod  # noqa: E402
+
+
+class LongPollApi(FakeApi):
+    """Answers like a new server: holds the poll until a command is set, or `wait` passes."""
+
+    def __init__(self):
+        super().__init__()
+        self.cond = threading.Condition()
+        self.cmd = {"pan": 0, "tilt": 0, "zoom": 0, "ts": 0}
+        self.version = self.seen = 0
+
+    def set(self, **kw):
+        with self.cond:
+            self.cmd = dict({"pan": 0, "tilt": 0, "zoom": 0, "ts": time.time()}, **kw)
+            self.version += 1
+            self.cond.notify_all()
+
+    def poll_cmd(self, wait=0.0, applied=None):
+        self.polls.append((wait, applied))
+        with self.cond:
+            if self.version == self.seen:
+                self.cond.wait(wait)
+            fresh = self.version != self.seen
+            self.seen = self.version
+            out = dict(self.cmd)
+            if not fresh:                       # one-shots are popped on read
+                for k in ("center", "focus", "image_type", "save_preset_request", "measure_temp"):
+                    out.pop(k, None)
+            for k in ("center", "focus", "image_type", "save_preset_request", "measure_temp"):
+                self.cmd.pop(k, None)
+            out.update(now=time.time(), held=0.0)
+            return out
+
+
+class SlowCamera(FakeGimbal):
+    """Every query takes as long as a silent camera's timeout."""
+
+    def __init__(self, delay=0.6, **kw):
+        super().__init__(attitude={"yaw": 0, "pitch": 0, "roll": 0}, zoom=1.0, **kw)
+        self.delay, self.sent_at = delay, []
+
+    def query_attitude(self):
+        time.sleep(self.delay)
+        return super().query_attitude()
+
+    def measure_point(self, nx, ny):
+        time.sleep(self.delay)
+        return super().measure_point(nx, ny)
+
+    def send_speed(self, pan, tilt):
+        self.calls.append(("send_speed", pan, tilt))
+        self.sent_at.append((time.time(), pan, tilt))
+
+
+def until(cond, timeout=3.0):
+    end = time.time() + timeout
+    while time.time() < end:
+        if cond():
+            return True
+        time.sleep(0.01)
+    return False
+
+
+def running(gimbal, api):
+    b = Bridge(gimbal, FakeLink(api))
+    stop = threading.Event()
+    t = threading.Thread(target=b.run, args=(stop.is_set,), daemon=True)
+    t.start()
+    return b, stop, t
+
+
+def test_a_slow_camera_never_delays_the_dpad():
+    g, api = SlowCamera(delay=0.6, temp=30.0), LongPollApi()
+    b, stop, t = running(g, api)
+    try:
+        assert until(lambda: len(api.polls) > 1)
+        api.set(measure_temp={"x": 0.5, "y": 0.5, "request_id": 1})     # 0.6 s on the camera thread
+        time.sleep(0.05)
+        pressed = time.time()
+        api.set(pan=30)
+        assert until(lambda: any(p == 30 for _, p, _ in g.sent_at))
+        moved = next(ts for ts, p, _ in g.sent_at if p == 30)
+        assert moved - pressed < 0.15                   # not after the camera's 0.6 s
+        released = time.time()
+        api.set(pan=0)
+        assert until(lambda: any(ts > released and p == 0 for ts, p, _ in g.sent_at))
+        assert next(ts for ts, p, _ in g.sent_at if ts > released and p == 0) - released < 0.15
+        assert until(lambda: getattr(api, "temps", None))                # the measure still answered
+        assert api.temps[0]["request_id"] == 1
+    finally:
+        stop.set()
+        t.join(5)
+    assert g.calls[-1] == ("stop",)
+
+
+def test_new_remotes_long_poll_and_report_when_they_applied_a_command():
+    api = LongPollApi()
+    g = SlowCamera(delay=0)
+    b, stop, t = running(g, api)
+    try:
+        api.set(pan=10)
+        assert until(lambda: b.applied is not None and b.applied[0] == api.cmd["ts"])
+        ts = api.cmd["ts"]
+        assert 0 <= b.applied[1] - ts < 0.2                              # applied within 0.2 s of arriving
+        assert until(lambda: any(a and a[0] == ts for _, a in api.polls))   # told to the server
+        assert all(w == bridge_mod.LONG_POLL_S for w, _ in api.polls)
+    finally:
+        stop.set()
+        t.join(5)
+
+
+def test_one_shots_fire_once_and_camera_ones_run_on_the_camera_thread():
+    api = LongPollApi()
+    g = SlowCamera(delay=0.3)
+    b, stop, t = running(g, api)
+    try:
+        api.set(center=True, focus={"touch_x": 1, "touch_y": 2}, image_type="thermal",
+                save_preset_request={"preset_id": "p", "name": "Gate"})
+        assert until(lambda: api.presets)
+        time.sleep(0.3)
+        assert len(g.named("send_center")) == 1 and len(g.named("send_focus")) == 1
+        assert g.named("set_image_type") == [("set_image_type", "thermal")] and len(api.presets) == 1
+    finally:
+        stop.set()
+        t.join(5)
+
+
+def test_a_command_goes_stale_while_no_new_answer_comes():
+    """The server holds polls open: between answers the server's time keeps running here."""
+    b, g, a = make()
+    b.received(cmd(pan=30, ts=NOW, now=NOW + 0.1), a, 50.0, 50.0)      # MK15 clock: 50
+    b.control(50.5)
+    b.control(50.85)
+    assert speeds(g) == [(30, 0), (30, 0)]
+    b.control(51.05)                                                   # server: NOW + 1.15
+    assert speeds(g)[-1] == (0, 0)
+
+
+def test_the_answers_trip_back_is_counted_but_not_the_time_the_server_held_it():
+    b, g, a = make()
+    b.received(cmd(pan=30, now=NOW, held=0.5), a, 10.0, 10.7)          # 0.2 s of network, both ways
+    assert abs(b.latest[2] - (NOW + 0.1)) < 1e-9
+    b.received(cmd(pan=30), a, 10.0, 10.2)                              # older server: no "now"
+    assert b.latest[2] is None
+
+
+def test_old_servers_without_long_poll_are_polled_every_tenth_of_a_second():
+    api = FakeApi([cmd()] * 1000)                                       # answers at once, no "held"
+    b, stop, t = running(FakeGimbal(), api)
+    time.sleep(0.55)
+    stop.set()
+    t.join(5)
+    assert 3 <= len(api.polls) <= 8                                    # ~5, not hundreds
+
+
+def test_control_delay_goes_to_the_log_every_30_s(caplog):
+    import logging
+    b, g, a = make()
+    caplog.set_level(logging.INFO, logger="bridge")
+    b.control(0.0)
+    for i, d in enumerate([0.05, 0.08, 0.06, 0.30, 0.07]):
+        b.received(cmd(ts=NOW + i, now=NOW + i + d), a, 1.0 + i, 1.0 + i)
+        b.control(1.0 + i)
+    assert len(b.delays) == 5 and "[DELAY]" not in caplog.text
+    b.control(31.0)
+    line = [r.getMessage() for r in caplog.records if "[DELAY]" in r.getMessage()]
+    assert line == ["[DELAY] server -> gimbal: median 70 ms, p90 300 ms (5 commands in 30 s)"]
+    assert b.delays == []
+
+
+def test_the_same_command_is_measured_once_and_stale_ones_not_at_all():
+    b, g, a = make()
+    b.received(cmd(ts=NOW, now=NOW + 0.05), a, 1.0, 1.0)
+    b.control(1.0)
+    b.control(1.1)
+    b.received(cmd(ts=NOW - 5, now=NOW), a, 2.0, 2.0)                  # an old command: not a delay
+    b.control(2.0)
+    assert len(b.delays) == 1 and b.applied == (NOW, NOW + 0.05)
+
+
+def test_edge_api_long_polls_with_a_longer_timeout_and_reports_what_it_applied():
+    from rc.gimbal_agent.discovery import Server
+    from rc.gimbal_agent.link import EdgeApi
+
+    from .fakes import FakeResponse
+    api = EdgeApi(Server("http://x", "k", "static"), "cam_drone")
+    seen = []
+    api.poll_session.get = lambda url, params=None, timeout=None: seen.append((params, timeout)) or \
+        FakeResponse(200, {"pan": 0})
+    assert api.poll_cmd(wait=0.8, applied=(1000.25, 1000.5)) == {"pan": 0}
+    assert seen[0] == ({"camera_id": "cam_drone", "wait": 0.8, "applied_ts": "1000.25", "applied_at": "1000.5"}, 1.8)
+    api.poll_cmd()                                                      # as before: answer at once
+    assert seen[1] == ({"camera_id": "cam_drone"}, 1.0)

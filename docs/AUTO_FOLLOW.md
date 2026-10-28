@@ -15,7 +15,8 @@ flights), `tests/edge/test_follow_robustness_units.py`, plus the existing follow
      motion-compensated picture (`follow/target_filter.py`);
    - `PulseController` decides a bounded pulse (or holds), one unseen correction at a time.
 3. Comms sends the pulse to the control API **at once**, and its stop **at the pulse's end
-   time**; the MK15 bridge reads it every 0.1 s and drives the SIYI gimbal.
+   time**; the MK15 bridge hears it at once (its poll is held open until something changes)
+   and drives the SIYI gimbal.
 
 ## What was wrong (main a1b8b97) and what changed
 
