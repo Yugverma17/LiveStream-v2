@@ -166,7 +166,7 @@ def test_readout_reports_model_and_thermal_scene_every_second_readout():
     b.step(NOW)
     b.step(NOW + 1.0)
     assert a.status[0] == {"yaw": 1.0, "pitch": 2.0, "zoom": 2.0, "model": "ZT6", "zoom_max": 6.0, "thermal": True,
-                           "detected_model": None}
+                           "detected_model": None, "view": None}
     assert a.status[1]["scene_max"] == 52.3 and a.status[1]["scene_min"] == 18.1
     zr10 = FakeGimbal(attitude={"yaw": 0, "pitch": 0, "roll": 0}, zoom=1.0, model=("ZR10", 30.0, False))
     a2 = FakeApi([cmd(), cmd()])
@@ -183,3 +183,38 @@ def test_the_portals_camera_choice_reaches_the_gimbal():
     g = Chooser()
     Bridge(g, FakeLink(FakeApi([cmd(camera_model="ZT6")]))).step(NOW)
     assert ("choose_model", "ZT6") in g.calls
+
+
+def test_main_view_shows_no_temperatures():
+    """ZT6 in Main (the normal camera): no hottest/coldest, no tap reading; Thermal and Both do."""
+    from rc.gimbal_agent.link import CLEAR
+    g = FakeGimbal(attitude={"yaw": 0, "pitch": 0, "roll": 0}, zoom=1.0, model=("ZT6", 6.0, True),
+                   scene={"max": 52.3, "min": 18.1}, temp=36.5)
+    g.view = "wide"
+    a = FakeApi([cmd(), cmd(), cmd(measure_temp={"x": 0.5, "y": 0.5, "request_id": 3})])
+    b = Bridge(g, FakeLink(a))
+    b.step(NOW)
+    b.step(NOW + 1.0)
+    assert not g.named("query_scene_temps")
+    assert a.status[-1]["view"] == "wide" and a.status[-1]["scene_max"] is CLEAR    # the old values go away
+    b.step(NOW + 2.0)
+    assert not g.named("measure_point") and a.temps[0]["ok"] is False and a.temps[0]["request_id"] == 3
+    for view in ("thermal", "split"):
+        g2 = FakeGimbal(attitude={"yaw": 0, "pitch": 0, "roll": 0}, zoom=1.0, model=("ZT6", 6.0, True),
+                        scene={"max": 40.0, "min": 20.0}, temp=30.0)
+        g2.view = view
+        a2 = FakeApi([cmd(), cmd(measure_temp={"x": 0.5, "y": 0.5, "request_id": 4})])
+        b2 = Bridge(g2, FakeLink(a2))
+        b2.step(NOW)
+        b2.step(NOW + 1.0)
+        assert a2.status[-1]["scene_max"] == 40.0 and a2.temps[0]["ok"] is True
+
+
+def test_clear_is_sent_as_null_and_missing_values_are_left_out():
+    from rc.gimbal_agent.discovery import Server
+    from rc.gimbal_agent.link import CLEAR, EdgeApi
+    api = EdgeApi(Server("http://x", "k", "static"), "cam_drone")
+    sent = []
+    api.session.post = lambda url, json=None, timeout=None: sent.append(json)
+    api.report_status(yaw=1.0, zoom=None, view="wide", scene_max=CLEAR, scene_min=CLEAR, model=None)
+    assert sent == [{"camera_id": "cam_drone", "yaw": 1.0, "view": "wide", "scene_max": None, "scene_min": None}]

@@ -152,8 +152,10 @@ def build(store, live):
         data = data or {}
         entry = {"ts": time.time()}
         # angle and zoom; what the camera is; on thermal cameras the picture's hottest/coldest
+        # "view": the ZT6/ZT30's main picture (thermal / wide / split), so the portal shows
+        # temperatures only where there is a thermal picture
         for k in ("yaw", "pitch", "zoom", "model", "zoom_max", "thermal", "scene_max", "scene_min",
-                  "detected_model"):
+                  "detected_model", "view"):
             if k in data:
                 entry[k] = data[k]
         cam = cam_of(data)

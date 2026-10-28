@@ -10,6 +10,8 @@ import requests
 
 log = logging.getLogger("link")
 
+CLEAR = object()        # report_status(scene_max=CLEAR): send null, so the server forgets an old value
+
 
 class EdgeApi:
     def __init__(self, server, camera_id, timeout=1.0):
@@ -39,7 +41,7 @@ class EdgeApi:
         """Angle and zoom, plus what the camera is (model, zoom_max, thermal) and, on thermal
         cameras, the hottest/coldest temperature of the picture."""
         body = {k: v for k, v in (("yaw", yaw), ("pitch", pitch), ("zoom", zoom)) if v is not None}
-        body.update({k: v for k, v in extra.items() if v is not None})
+        body.update({k: (None if v is CLEAR else v) for k, v in extra.items() if v is not None})
         self._post("report_gimbal_status", body)
 
     def report_temperature(self, result):

@@ -105,6 +105,7 @@ class Gimbal:
         self.chosen = None                  # the same, for the camera picked in the portal (None = auto)
         self.known_zoom = None              # zoom the camera itself confirmed in a command reply
         self._bad_zoom_seen = None
+        self.view = None                    # ZT6/ZT30 main picture last set: "thermal", "wide", "split" (None: not set)
 
     @property
     def reachable(self):
@@ -121,6 +122,7 @@ class Gimbal:
         if self.silent == SILENT_BEFORE_LINK:
             log.warning("[GIMBAL] camera not answering at %s:%s", *self.addr)
             self.detected = None            # it may come back as another camera (swapped on the drone)
+            self.view = None                # and a restarted camera is back on its own default view
         now = self.clock()
         if (self.silent >= SILENT_BEFORE_LINK and not self.on_link and self.link_binder
                 and (self.link_tried_at is None or now - self.link_tried_at >= LINK_RETRY_S)):
@@ -237,6 +239,7 @@ class Gimbal:
                               readout=False)
             log.info("[GIMBAL] main picture -> %s (type %s): %s", name, siyi.IMAGE_TYPES[name],
                      f"camera answered {ack.hex()}" if ack is not None else "NO ANSWER")
+            self.view = name                # (switches even when the camera sends no answer)
 
     # ---------------------------------------------------------------- commands
     def send_speed(self, yaw_speed, pitch_speed):
