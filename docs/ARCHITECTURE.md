@@ -94,7 +94,7 @@ The browser never sees the edge API key; central adds it when proxying.
 |---|---|---|
 | AI worker (crash, GPU error) | live video, gimbal control, website | separate process; systemd restarts it; live video never passes through it |
 | ReID model (missing or fails) | detection, tracking, simple counts, follow by proximity | the ReID module is optional; its errors are caught at its boundary |
-| Follow controller (bad state) | detection and video | follow runs in a guarded step; on error it resets and stops the camera |
+| Follow controller (bad state) | detection and video | follow runs in a guarded step; on error it resets and stops the camera. No fresh follow result for 0.5 s (stalled stream, model loading): comms holds the camera. See `docs/AUTO_FOLLOW.md` |
 | ffmpeg (AI video encoder) | detection, counts, clickable boxes | the writer restarts ffmpeg on its own |
 | One camera's worker | other cameras | one process per camera (`ai_worker@cam_drone2`) |
 | control_api restarts | video; the remote stops the gimbal safely | state is in SQLite (atomic), so settings and sessions survive |

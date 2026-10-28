@@ -7,6 +7,21 @@ from fastapi import APIRouter, Depends
 from ..deps import DEFAULT_CAM, cam_of, clamp, error, json_body
 
 STALE_DETECTIONS_S = 3.0
+FOLLOW_STATES = ("tracking", "searching", "holding", "lost", "off")
+
+
+def _box_hint(raw):
+    """The clicked box (x, y, w, h as 0..1 of the picture), or None if missing or malformed.
+    Lets the worker find a target whose track id changed between the click and its arrival."""
+    if not isinstance(raw, dict):
+        return None
+    try:
+        box = {k: float(raw[k]) for k in ("x", "y", "w", "h")}
+    except (KeyError, TypeError, ValueError):
+        return None
+    if not all(0.0 <= v <= 1.0 for v in box.values()) or box["w"] <= 0 or box["h"] <= 0:
+        return None
+    return box
 
 
 def build(live):
@@ -23,6 +38,9 @@ def build(live):
         except (TypeError, ValueError):
             error(400, "invalid track_id")
         target = {"track_id": track_id, "class_id": data.get("class_id"), "ts": time.time()}
+        box = _box_hint(data.get("box"))
+        if box:
+            target["box"] = box
         with live.lock:
             live.follow_targets[cam_of(data)] = target
         return {"status": "ok", "follow": target}
@@ -48,6 +66,8 @@ def build(live):
                "tilt": clamp(data.get("tilt", 0), -100, 100),
                "active": bool(data.get("active", True)),
                "ts": time.time()}
+        if data.get("state") in FOLLOW_STATES:
+            cmd["state"] = data["state"]
         with live.lock:
             live.follow_cmds[cam] = cmd
             if not cmd["active"]:
@@ -65,7 +85,9 @@ def build(live):
             tgt = live.follow_targets.get(camera_id)
             cmd = live.follow_cmds.get(camera_id, {})
         return {"following": tgt is not None, "target": tgt,
-                "active": bool(cmd.get("active")) if tgt is not None else False}
+                "active": bool(cmd.get("active")) if tgt is not None else False,
+                # what the worker is doing: tracking / searching / holding (no video) / lost
+                "state": cmd.get("state")}
 
     @r.post("/push_detections")
     def push_detections(data=Depends(json_body)):

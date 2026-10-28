@@ -58,9 +58,11 @@ class ControlApi:
     def get_gimbal_status(self):
         return self._get("get_gimbal_status")
 
-    def set_follow_cmd(self, pan, tilt, active, track_id):
-        return self._post("set_follow_cmd", {"pan": pan, "tilt": tilt, "active": active,
-                                             "track_id": track_id})
+    def set_follow_cmd(self, pan, tilt, active, track_id, state=None):
+        body = {"pan": pan, "tilt": tilt, "active": active, "track_id": track_id}
+        if state:
+            body["state"] = state       # tracking / searching / holding / lost, for the portal
+        return self._post("set_follow_cmd", body)
 
     def report_reacquire(self, track_id, class_id):
         return self._post("set_follow_target", {"track_id": track_id, "class_id": class_id})

@@ -22,6 +22,11 @@ def err_to_angle(norm_err: float, fov_deg: float) -> float:
     return math.degrees(math.atan(2.0 * norm_err * math.tan(math.radians(fov_deg / 2.0))))
 
 
+def angle_to_err(angle_deg: float, fov_deg: float) -> float:
+    """Degrees off the camera's axis -> fraction-from-centre (inverse of err_to_angle)."""
+    return math.tan(math.radians(angle_deg)) / (2.0 * math.tan(math.radians(fov_deg / 2.0)))
+
+
 def slider_to_gain(slider: float, params) -> float:
     """Map the website's Follow Speed slider onto the stable gain band."""
     s = clamp(float(slider), params.slider_min, params.slider_max)

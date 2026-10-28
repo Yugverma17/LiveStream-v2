@@ -79,5 +79,7 @@ Edge servers get new code from the control room: **Publish** (top bar), then **D
 - The Agrocast Remote app on a real MK15.
 - MK15 sending the camera video itself (no laptop): `docs/MK15_DIRECT_STREAM_TEST.md`; tested
   against mediamtx + ffmpeg on a laptop only. Way back: `docs/ROLLBACK_LAPTOP_PATH.md`.
+- Auto-follow robustness (branch ai-follow-robustness): simulated only; flight checklist and
+  the riskiest parts in `docs/AUTO_FOLLOW.md`.
 - Old stopped servers from before this system (sentinel-gpu, agrocast-main-*, Client1-*) still
   cost ~$29/month in disks; the owner decides about them.

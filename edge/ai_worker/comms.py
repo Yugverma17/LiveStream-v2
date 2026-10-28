@@ -7,7 +7,7 @@ Jobs (interval):
   reacquire report   as needed (>= 0.3 s apart)  keep the website's highlight in sync
   follow target      0.4 s   what the website wants followed
   gimbal status      1.0 s   live zoom (needed for angles) and yaw/pitch
-  follow command     0.1 s   the correction, or stop/hold/give-up
+  follow command     0.1 s   the correction, or stop/hold/give-up (and at once when it changes)
   detections         0.2 s   clickable box list for the website
   settings + reset   2.0 s   classes, confidence, model, overlay, follow speed/switch
   counts             2.0 s   per-class counts for the Data tab
@@ -15,6 +15,12 @@ Jobs (interval):
 
 Moving settings and counts here is a deliberate change: the original did them on the
 video loop with a 2 s timeout, which could stutter the AI video when the API was slow.
+
+The follow command is never older than the video: a correction from a frame more than
+`stale_correction_s` ago (stream stalled or reconnecting, model loading) is replaced by
+"hold still", and a pulse is stopped at its own end time ("until"), not when the next
+frame happens to arrive. Before this, the last pulse was re-sent with a fresh time stamp for
+as long as the frames stopped, and the gimbal kept turning.
 """
 
 import logging
@@ -35,8 +41,10 @@ class Comms:
         self.running = True
         self.started = time.time()
         self.lost_since = None
+        self.stale_since = None
         self.reported_reacquire = None
         self._last = {}
+        self._pushed = None             # (ts, pan, tilt) of the last correction sent
 
     def start(self):
         threading.Thread(target=self._run, daemon=True, name="comms").start()
@@ -65,7 +73,7 @@ class Comms:
                 self._guard("target", self._poll_target)
             if self._due("gimbal", 1.0, now):
                 self._guard("gimbal", self._poll_gimbal)
-            if self._due("follow_cmd", 0.1, now):
+            if self._due("follow_cmd", 0.1, now) or self._follow_changed(now):
                 self._guard("follow_cmd", self._push_follow, now)
             if self._due("detections", 0.2, now):
                 self._guard("detections", self._push_detections)
@@ -78,6 +86,20 @@ class Comms:
             time.sleep(0.02)
 
     # ---------------------------------------------------------------- jobs
+    def _follow_changed(self, now):
+        """A new pulse to start, or the running one is due to stop: don't wait for the timer."""
+        _, _, corr, _, tid, _ = self.state.outputs()
+        if tid is None:
+            return False
+        ts, pan, tilt = self._pushed or (None, 0, 0)
+        if (pan or tilt) and now >= corr.get("until", float("inf")):
+            return True
+        return corr.get("ts") != ts and (corr.get("pan") or corr.get("tilt")) and (corr.get("pan"), corr.get("tilt")) != (pan, tilt)
+
+    def _send_follow(self, pan, tilt, active, tid, state, ts=None):
+        self._pushed = (ts, pan, tilt)
+        self.api.set_follow_cmd(pan, tilt, active, tid, state)
+
     def _report_reacquire(self):
         _, _, _, pending, _, cls = self.state.outputs()
         if pending is not None and pending != self.reported_reacquire:
@@ -93,12 +115,15 @@ class Comms:
         cur_tid, _ = self.state.selection()
         if new_tid != cur_tid:
             self.lost_since = None          # fresh target: reset the lost timer
-        self.state.set_selection(new_tid, t.get("class_id"))
+            self.stale_since = None
+        self.state.set_selection(new_tid, t.get("class_id"), t.get("box"))
 
     def _poll_gimbal(self):
         g = self.api.get_gimbal_status()
         if g:
             self.state.set_gimbal(zoom=g.get("zoom"), yaw=g.get("yaw"), pitch=g.get("pitch"))
+            # which camera and which picture (ZT6 thermal vs normal): sets the follow optics
+            self.state.set_view(g.get("model"), g.get("image_type"))
 
     def _push_follow(self, now):
         _, _, corr, _, tid, _ = self.state.outputs()
@@ -107,23 +132,42 @@ class Comms:
         if not self.state.settings().follow_enabled:
             # Hard OFF: stop now and release the target server-side, instead of re-posting
             # the last correction forever.
-            self.api.set_follow_cmd(0, 0, False, tid)
+            self._send_follow(0, 0, False, tid, "off")
             self.state.clear_selection_if(tid)
-            self.lost_since = None
+            self.lost_since = self.stale_since = None
             return
+        if self.state.correction_age(now) > self.p.stale_correction_s:
+            # No fresh frame has been through follow lately (stream stalled or reconnecting,
+            # model loading): hold still, and only give up if the video stays away. A paused
+            # video is not a lost target, so the lost timer doesn't run meanwhile.
+            self.lost_since = None
+            if self.stale_since is None:
+                self.stale_since = now
+            if now - self.stale_since > self.p.stale_giveup_s:
+                self._send_follow(0, 0, False, tid, "lost")
+                self.state.clear_selection_if(tid)
+                self.stale_since = None
+                log.info("Follow: no video for %.0f s - stopping (target %s).", self.p.stale_giveup_s, tid)
+            else:
+                self._send_follow(0, 0, True, tid, "holding")
+            return
+        self.stale_since = None
         if corr.get("found"):
             self.lost_since = None
-            self.api.set_follow_cmd(corr["pan"], corr["tilt"], True, tid)
+            pan, tilt = corr["pan"], corr["tilt"]
+            if now >= corr.get("until", float("inf")):
+                pan = tilt = 0.0                          # the pulse is over, on the clock
+            self._send_follow(pan, tilt, True, tid, "tracking", corr.get("ts"))
             return
         if self.lost_since is None:
             self.lost_since = now
         if now - self.lost_since > self.p.lost_timeout:
-            self.api.set_follow_cmd(0, 0, False, tid)     # give up; server clears the target
+            self._send_follow(0, 0, False, tid, "lost")   # give up; server clears the target
             self.state.clear_selection_if(tid)
             self.lost_since = None
             log.info("Follow: target %s lost - stopping.", tid)
         else:
-            self.api.set_follow_cmd(0, 0, True, tid)      # hold position, wait for re-acquire
+            self._send_follow(0, 0, True, tid, "searching")   # hold position, wait for re-acquire
 
     def _push_detections(self):
         boxes, *_ = self.state.outputs()

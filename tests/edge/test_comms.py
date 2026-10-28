@@ -11,7 +11,7 @@ class FakeApi:
         self.reset = False
         self.target = {}
 
-    def set_follow_cmd(self, pan, tilt, active, track_id):
+    def set_follow_cmd(self, pan, tilt, active, track_id, state=None):
         self.calls.append(("follow", pan, tilt, active, track_id))
         return True
 
