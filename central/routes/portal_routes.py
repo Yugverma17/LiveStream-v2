@@ -7,6 +7,9 @@ What changes for safety:
   * a logged-in client can only reach ITS OWN servers (proxy.php forwarded to any IP
     given to it, for anyone);
   * video signalling (WHEP) is only forwarded to the client's own servers.
+
+Clients don't set up devices here: Agrocast installs and pairs each MK15 (and drone PC)
+from the control room before handing it over, so the client just switches on and flies.
 """
 
 import re
@@ -16,8 +19,7 @@ from starlette.concurrency import run_in_threadpool
 
 from .. import client_passwords, security
 from ..cloud import CloudError
-from ..deps import (apk_response, client_ip, error, exe_response, json_object, limited_body, same_site_only,
-                    user_errors)
+from ..deps import client_ip, error, json_object, limited_body, same_site_only, user_errors
 from ..edge_client import API_PORT, WHEP_PORT, EdgeUnreachable
 
 COOKIE = "agro_portal"
@@ -37,7 +39,7 @@ def relay_type(content_type):
     return content_type if base in RELAY_TYPES else "application/octet-stream"
 
 
-def build(registry, status, secrets, edge, signer, throttle, cookie_secure, setup=None, remote_apk=None):
+def build(registry, status, secrets, edge, signer, throttle, cookie_secure):
     r = APIRouter(prefix="/api/portal", dependencies=[Depends(same_site_only)])
 
     def current_client(request: Request):
@@ -79,43 +81,6 @@ def build(registry, status, secrets, edge, signer, throttle, cookie_secure, setu
             client_passwords.save(registry, secrets, client_id, new)
         registry.log(client_id, "change_own_password", client_id, client_ip(request))
         return {"status": "ok"}
-
-    # ---------------------------------------------------------------- setting up the client's devices
-    def own_device(client_id, device_id):
-        dev = registry.device(device_id)
-        if not dev or dev["client_id"] != client_id or dev["revoked_at"]:
-            error(404, "no such device")
-        return dev
-
-    @r.get("/devices")
-    def devices(client_id=Depends(current_client)):
-        """The drone PCs and MK15 remotes Agrocast prepared for this client."""
-        cams = {c["camera_id"]: c["name"] for c in registry.cameras(client_id)}
-        return {"devices": [{"id": d["id"], "kind": d["kind"], "label": d["label"], "camera_id": d["camera_id"],
-                             "camera_name": cams.get(d["camera_id"], d["camera_id"]), "last_seen": d["last_seen"],
-                             "ready": bool(registry.device_nonce(d["id"]))}
-                            for d in registry.devices(client_id) if not d["revoked_at"]]}
-
-    @r.get("/remote-app.apk")
-    def remote_app(client_id=Depends(current_client)):
-        """The Agrocast Remote app for MK15 remotes (the same for everyone; the pairing code
-        makes it this client's)."""
-        return apk_response(remote_apk)
-
-    @r.get("/devices/{device_id}/setup.exe")
-    def device_setup_exe(device_id: int, client_id=Depends(current_client)):
-        with user_errors():
-            name, data = setup.setup_exe(own_device(client_id, device_id))
-        registry.log(client_id, "download_pc_setup", client_id, f"#{device_id}")
-        return exe_response(name, data)
-
-    @r.post("/devices/{device_id}/pairing-code")
-    def device_pairing_code(device_id: int, client_id=Depends(current_client)):
-        dev = own_device(client_id, device_id)
-        with user_errors():
-            out = setup.pairing_code(dev, client_id)
-        registry.log(client_id, "pairing_code", client_id, f"MK15 #{device_id} {dev['camera_id']}")
-        return out
 
     @r.post("/logout")
     def logout(response: Response):

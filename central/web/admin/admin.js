@@ -747,8 +747,7 @@ async function addDevice(cid) {
   try {
     const d = await api(`/clients/${enc(cid)}/devices`, 'POST',
       {kind: $('dv-kind').value, camera_id: $('dv-cam').value, label: $('dv-label').value.trim()});
-    let html = `<p>Done. It now also appears in the client's portal under <b>Set up your drones</b>, where they
-      can download the drone PC file or get an MK15 pairing code themselves.</p>`;
+    let html = `<p>Done. Set it up here before it goes to the client: clients don't set up devices themselves.</p>`;
     if (d.kind === 'remote') {
       html += `<div class="actions"><button class="btn primary" onclick="adminPairingCode(${d.id})">Get a pairing code now</button></div>`;
     } else {
@@ -762,9 +761,10 @@ async function adminPairingCode(id) {
   try {
     const r = await api(`/devices/${id}/pairing-code`, 'POST');
     openModal('MK15 pairing code', `<div style="font-size:30px;font-weight:700;letter-spacing:3px">${esc(r.code)}</div>
-      <p>On the MK15: install the <b>Agrocast Remote</b> app (<a href="${API}/remote-app.apk">download</a>, or from the
-      client's portal), open it and type this code. It works once, for ${r.valid_minutes} minutes. The client can also
-      get codes in their portal (Set up your drones).</p>`);
+      <p>Before the MK15 goes to the client: install the <b>Agrocast Remote</b> app on it
+      (<a href="${API}/remote-app.apk">download</a>), open it and type this code. It works once, for
+      ${Number(r.valid_minutes) || 30} minutes. After that the MK15 starts by itself at every power-on and takes its
+      updates from the control room (Publish the remote code): the client only switches it on.</p>`);
   } catch (e) { toast(e.message, true); }
 }
 

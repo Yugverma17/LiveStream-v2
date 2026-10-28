@@ -19,7 +19,6 @@ function enterApp(session){
   document.getElementById('server-state').textContent=serverStateText();
   initApp();
   connectAll();
-  renderSetup();
 }
 function showLoginAgain(){
   if(document.getElementById('main-app').style.display==='none')return;

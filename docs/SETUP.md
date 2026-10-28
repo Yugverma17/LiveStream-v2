@@ -164,14 +164,17 @@ until you move them over. The new portal is at `https://livestreamxk.com/portal/
    server, pip takes 5-10 minutes), the job turns green.
 2. If the job fails, open it: the log shows the exact step. **Logs** shows any service.
 3. **Portal password** → give the client their ID and password.
-4. **+ Remote / OBS laptop** for each drone: one **OBS laptop** and one **MK15 remote**.
-   They appear in the client's portal under **Set up your drones**.
-5. **Drone PC** (the client, or you): portal → **Download setup file** → run it on that
-   drone's PC. It installs itself with a desktop shortcut, installs OBS if it's missing
-   (Windows asks one "Yes"), finds the capture card and starts streaming.
-   **MK15**: on the MK15, open the portal → **Set up your drones** → **Download Agrocast
-   Remote app** → install it → open it → type the code from **Get pairing code** → Allow.
-   It shows "Connected - Drone 1" and starts by itself at every power-on.
+4. Every camera gets its MK15 (and drone PC) entry by itself; see them on the client's page
+   (**+ Remote / OBS laptop** adds more).
+5. **Prepare each MK15 before it goes to the client** (clients never set up devices; their
+   portal has no downloads and no codes): control room → client's page → the MK15's
+   **Pairing code** → on the MK15 install the **Agrocast Remote** app (the control room's
+   download link) → open it → type the code → Allow. It shows "Connected - Drone 1", starts
+   by itself at every power-on and sends the drone's video itself (no laptop). Later code
+   changes reach it from the control room (**Publish** the remote code); the client only
+   switches the MK15 and the drone on.
+   Drone PC (only if a client still uses the laptop path): the device's **Setup file** in
+   the control room, run on that PC.
 6. Check in the admin room: video, AI and remote lights turn green for that camera.
 7. Press **Stop**, then **Start** on the server. It comes back with a new IP; within a
    minute "IP in server config" shows **✓ synced**, and the remote, the laptop and the

@@ -66,44 +66,6 @@ async function portalSession() {
   } catch (e) { return null; }
 }
 
-// ── SETUP ── per drone, folded: its PC setup file, the MK15 app and the MK15 pairing code
-async function renderSetup() {
-  const box = document.getElementById('setup-list');
-  if (!box) return;
-  let list = [];
-  try { const r = await fetch('/api/portal/devices'); if (r.ok) list = (await r.json()).devices; } catch (e) {}
-  const cams = [], byCam = {};
-  list.forEach(d => {
-    if (!byCam[d.camera_id]) { byCam[d.camera_id] = {name: d.camera_name, pc: null, rc: null}; cams.push(d.camera_id); }
-    const c = byCam[d.camera_id];
-    if (d.ready && d.kind === 'launcher' && !c.pc) c.pc = d;
-    if (d.ready && d.kind === 'remote' && !c.rc) c.rc = d;
-  });
-  if (!cams.length) { box.innerHTML = '<div class="setup-note">Nothing prepared yet. Ask Agrocast.</div>'; return; }
-  box.innerHTML = cams.map(id => {
-    const c = byCam[id];
-    const pc = c.pc ? `<a class="setup-btn" href="/api/portal/devices/${c.pc.id}/setup.exe" title="Run it on this drone's PC">PC file</a>` : '';
-    const rc = c.rc ? `<a class="setup-btn" href="/api/portal/remote-app.apk" title="Install it on this drone's MK15">MK15 app</a>
-        <button class="setup-btn" onclick="getPairingCode(${c.rc.id})" title="Type it in the MK15 app">Code</button>` : '';
-    return `<details class="setup-cam"><summary>${esc(c.name)}</summary>
-      <div class="setup-row">${pc}${rc}${!pc && !rc ? '<span class="setup-note">Ask Agrocast to prepare it again.</span>' : ''}</div>
-      ${c.rc ? `<div id="pair-${c.rc.id}" class="setup-note"></div>` : ''}
-      <div class="setup-note">PC file: run on the drone's PC. MK15: install the app, open it, type the code.</div>
-    </details>`;
-  }).join('');
-}
-
-async function getPairingCode(id) {
-  const out = document.getElementById('pair-' + id);
-  out.textContent = 'Getting a code…';
-  try {
-    const r = await fetch(`/api/portal/devices/${id}/pairing-code`, {method: 'POST'});
-    const d = await r.json();
-    if (!r.ok) { out.textContent = d.error || 'Could not get a code.'; return; }
-    out.innerHTML = `<span class="setup-code">${d.code}</span> type it in the MK15 app (once, ${d.valid_minutes} min)`;
-  } catch (e) { out.textContent = 'Could not reach the server.'; }
-}
-
 // Sign-in screen <-> change-password screen (one box at a time, like most websites)
 function showPwChange(on) {
   const $ = id => document.getElementById(id);
