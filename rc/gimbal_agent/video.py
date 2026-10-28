@@ -28,7 +28,7 @@ import time
 from .camera_codec import CameraCodec, switch_to_h264
 from .gimbal import bind_to_drone_link
 from .rtmp import RtmpError, RtmpPublisher
-from .rtsp import RtspClient, RtspError, UnsupportedCodec, picture_size
+from .rtsp import RtspClient, RtspError, UnsupportedCodec, size_of
 
 log = logging.getLogger("video")
 
@@ -109,9 +109,23 @@ class Timeline:
         return dts, max(0, t + self.reorder - dts)
 
 
-def _size(sps):
-    size = picture_size(sps) if sps else None
+def _size(params):
+    size = size_of(params)
     return f"{size[0]}x{size[1]}" if size else "?"
+
+
+def _parameter_set(nal, codec):
+    """SPS/PPS (and VPS) go in the stream's header, not in every frame."""
+    if codec == "H265":
+        return len(nal) > 1 and (nal[0] >> 1) & 0x3F in (32, 33, 34)
+    return nal[0] & 0x1F in (7, 8)
+
+
+def h265_key(stream_key):
+    """'drone?user=..&pass=..' -> 'drone_h265?user=..&pass=..': the server converts that path
+    into 'drone' (H.264) for browsers and the AI worker."""
+    path, sep, query = stream_key.partition("?")
+    return f"{path}_h265{sep}{query}"
 
 
 def _camera_connect_direct(host, port, timeout):
@@ -153,7 +167,10 @@ class VideoSender:
         self.target = None            # discovery.Ingest, or None: don't send
         self.camera = None            # the open RtspClient
         self.camera_ok = None         # (url, connector) that worked last
-        self.params = None            # (sps, pps) of the camera's current picture, set in one step
+        self.params = None            # ("H264", sps, pps) / ("H265", vps, sps, pps), set in one step
+        # the camera can't be switched to H.264 (bard's ZR10): send its H.265 to "<stream>_h265",
+        # the server converts it (edge/transcode.py)
+        self.h265_passthrough = False
         self.state, self.detail = "off", ""
         self.off_reason = "server"    # why not sending: "laptop" (control room) or "server" (none now)
         self.stats = {"frames_in": 0, "frames_out": 0, "bytes_out": 0}
@@ -166,8 +183,13 @@ class VideoSender:
         return {"off": "Video: sent by the laptop" if self.off_reason == "laptop" else "Video: waiting for the server",
                 "camera": f"Video: no camera picture ({self.detail})" if self.detail else "Video: connecting to the camera...",
                 "connecting": "Video: connecting to the server...",
-                "sending": f"Video: sending {self.kbps / 1000:.1f} Mbps",
+                "sending": f"Video: sending {self.kbps / 1000:.1f} Mbps"
+                           + (" (H.265, converted on the server)" if self._sending_h265() else ""),
                 "error": f"Video: {self.detail}"}.get(self.state, "Video: ...")
+
+    def _sending_h265(self):
+        params = self.params
+        return bool(params) and params[0] == "H265"
 
     def _set(self, state, detail=""):
         if (state, detail) != (self.state, self.detail):
@@ -245,7 +267,7 @@ class VideoSender:
         for url, connector in tries:
             if self._stop.is_set() or self._target() is None:
                 return None
-            cam = self.rtsp_factory(url, connect=connector)
+            cam = self.rtsp_factory(url, connect=connector, allow_h265=self.h265_passthrough)
             try:
                 cam.open()
             except UnsupportedCodec:
@@ -279,9 +301,11 @@ class VideoSender:
                     self.queue.restart()
                 frame = self.camera.read_frame()
                 fails = 0
-                self._codec_tried_at = None             # H.264 flowing: a later H.265 may be fixed at once
-                if self.camera.sps and self.camera.pps and self.params != (self.camera.sps, self.camera.pps):
-                    self.params = (self.camera.sps, self.camera.pps)
+                params = self.camera.params
+                if params and params[0] == "H264":
+                    self._codec_tried_at = None         # H.264 flowing: a later H.265 may be fixed at once
+                if params and self.params != params:
+                    self.params = params
                 self.stats["frames_in"] += 1
                 self.queue.put(frame)
             except UnsupportedCodec as e:
@@ -295,6 +319,10 @@ class VideoSender:
                     except Exception as ex:
                         self._codec_result = f"codec switch failed: {ex}"
                     log.info("[VIDEO] %s", self._codec_result)
+                    if not self._codec_result.startswith(("switched", "the camera already")):
+                        # it won't send H.264: send its H.265 as it is, the server converts it
+                        self.h265_passthrough = True
+                        log.info("[VIDEO] sending the camera's H.265 as it is; the server converts it to H.264")
                     self._stop.wait(3.0)
                     continue
                 self._set("error", f"camera sends H.265: {self._codec_result}" if self._codec_result else f"{e}")
@@ -346,11 +374,12 @@ class VideoSender:
                         continue
                     self._set("connecting")
                     try:
-                        pub = self.rtmp_factory(target.server, target.stream_key).open()
-                        size = picture_size(params[0])
-                        pub.send_metadata(*(size or (None, None)))
-                        log.info("[VIDEO] streaming to %s%s", pub.where,
-                                 f" ({size[0]}x{size[1]})" if size else "")
+                        key = h265_key(target.stream_key) if params[0] == "H265" else target.stream_key
+                        pub = self.rtmp_factory(target.server, key).open()
+                        size = size_of(params)
+                        pub.send_metadata(*(size or (None, None)), codec=params[0])
+                        log.info("[VIDEO] streaming to %s (%s%s)", pub.where, params[0],
+                                 f" {size[0]}x{size[1]}" if size else "")
                     except (RtmpError, OSError) as e:
                         if pub is not None:
                             pub.close()
@@ -370,18 +399,18 @@ class VideoSender:
                 if sent_params is not None and params != sent_params:
                     # the camera changed its picture (Main / Thermal / Both, other size): start a
                     # fresh stream on the server instead of changing it mid-way
-                    log.info("[VIDEO] camera picture changed (%s -> %s) - reconnecting",
-                             _size(sent_params[0]), _size(params[0]))
+                    log.info("[VIDEO] camera picture changed (%s %s -> %s %s) - reconnecting",
+                             sent_params[0], _size(sent_params), params[0], _size(params))
                     pub.close()
                     pub, pub_target = None, None
                     self.queue.restart()
                     continue
                 try:
                     if sent_params is None:
-                        pub.send_sequence_header(params[0], params[1], dts)
+                        pub.send_sequence_header(params, dts)
                         sent_params = params
-                    nals = [n for n in frame.nals if n[0] & 0x1F not in (7, 8)]
-                    pub.send_frame(nals, frame.key, dts, cts)
+                    nals = [n for n in frame.nals if not _parameter_set(n, params[0])]   # in the header
+                    pub.send_frame(nals, frame.key, dts, cts, codec=params[0])
                     self.stats["frames_out"] += 1
                     fails = 0
                     if self.state != "sending":

@@ -36,14 +36,19 @@ class RtspError(Exception):
 
 
 class UnsupportedCodec(RtspError):
-    """The camera sends something other than H.264 (usually H.265)."""
+    """The camera sends something other than H.264 (usually H.265) and H.265 wasn't allowed."""
+
+
+# H.265 NAL unit types (RFC 7798 / ITU-T H.265)
+H265_VPS, H265_SPS, H265_PPS, H265_AUD, H265_FILLER = 32, 33, 34, 35, 38
+H265_AP, H265_FU = 48, 49
 
 
 @dataclass
 class Frame:
     ts_ms: int                    # camera clock, milliseconds, only ever counts up
     nals: List[bytes] = field(default_factory=list)
-    key: bool = False             # contains an IDR picture: a decoder can start here
+    key: bool = False             # contains an IDR (H.264) / IRAP (H.265) picture: a decoder can start here
 
 
 def _connect(host, port, timeout):
@@ -51,8 +56,13 @@ def _connect(host, port, timeout):
 
 
 class RtspClient:
-    def __init__(self, url, connect=_connect, timeout=5.0, clock=time.monotonic):
+    def __init__(self, url, connect=_connect, timeout=5.0, clock=time.monotonic, allow_h265=False):
+        """allow_h265: take an H.265 camera as it is (the server converts it), instead of
+        refusing it with UnsupportedCodec."""
         self.url = url
+        self.allow_h265 = allow_h265
+        self.codec = "H264"
+        self.vps = None
         u = urlsplit(url)
         if u.scheme != "rtsp" or not u.hostname:
             raise RtspError(f"not an rtsp:// address: {url}")
@@ -193,8 +203,15 @@ class RtspClient:
         return channel, payload
 
     # ------------------------------------------------------------------ SDP
+    @property
+    def params(self):
+        """("H264", sps, pps) or ("H265", vps, sps, pps) once all are known, else None."""
+        if self.codec == "H265":
+            return ("H265", self.vps, self.sps, self.pps) if self.vps and self.sps and self.pps else None
+        return ("H264", self.sps, self.pps) if self.sps and self.pps else None
+
     def _read_sdp(self, sdp):
-        """The video track's control URL; SPS/PPS when the camera lists them."""
+        """The video track's control URL; parameter sets when the camera lists them."""
         control, in_video, codec = None, False, None
         for line in sdp.splitlines():
             line = line.strip()
@@ -213,9 +230,19 @@ class RtspClient:
                         self.sps = nal
                     elif nal and nal[0] & 0x1F == PPS:
                         self.pps = nal
+            elif in_video and line.startswith("a=fmtp:"):
+                for part in line.split(" ", 1)[-1].split(";"):            # H.265: sprop-vps/sps/pps
+                    k, _, v = part.strip().partition("=")
+                    if k in ("sprop-vps", "sprop-sps", "sprop-pps") and v:
+                        try:
+                            setattr(self, k[6:], base64.b64decode(v + "=" * (-len(v) % 4)))
+                        except ValueError:
+                            pass
             elif in_video and line.startswith("a=control:"):
                 control = line[len("a=control:"):]
-        if codec and codec != "H264":
+        if codec in ("H265", "HEVC") and self.allow_h265:
+            self.codec = "H265"
+        elif codec and codec != "H264":
             raise UnsupportedCodec(f"the camera sends {codec}; set it to H.264 in the SIYI app")
         if codec is None and "m=video" not in sdp:
             raise RtspError("the camera offers no video")
@@ -276,6 +303,8 @@ class RtspClient:
         self._au_bad = self._au is not None
 
     def _depacketize(self, p):
+        if self.codec == "H265":
+            return self._depacketize_h265(p)
         kind = p[0] & 0x1F
         if kind <= 23:                                    # (0: not H.264, see _nal)
             self._nal(p)
@@ -316,12 +345,52 @@ class RtspClient:
             self._au.key = True
         self._au.nals.append(bytes(nal))
 
+    def _depacketize_h265(self, p):
+        if len(p) < 3:
+            return
+        kind = (p[0] >> 1) & 0x3F
+        if kind < H265_AP:                                # one whole NAL
+            self._nal_h265(p)
+        elif kind == H265_AP:                             # several small NALs
+            i = 2
+            while i + 2 <= len(p):
+                n = struct.unpack(">H", p[i:i + 2])[0]
+                if n == 0 or i + 2 + n > len(p):
+                    break
+                self._nal_h265(p[i + 2:i + 2 + n])
+                i += 2 + n
+        elif kind == H265_FU:                             # one NAL in pieces
+            fu = p[2]
+            if fu & 0x80:
+                self._fu = bytearray([(p[0] & 0x81) | ((fu & 0x3F) << 1), p[1]]) + p[3:]
+            elif self._fu is not None:
+                self._fu += p[3:]
+            if fu & 0x40 and self._fu is not None:
+                self._nal_h265(bytes(self._fu))
+                self._fu = None
+
+    def _nal_h265(self, nal):
+        if len(nal) < 2:
+            return
+        kind = (nal[0] >> 1) & 0x3F
+        if kind == H265_VPS:
+            self.vps = bytes(nal)
+        elif kind == H265_SPS:
+            self.sps = bytes(nal)
+        elif kind == H265_PPS:
+            self.pps = bytes(nal)
+        elif kind in (H265_AUD, H265_FILLER):
+            return
+        if 16 <= kind <= 21:                              # IRAP: a decoder can start here
+            self._au.key = True
+        self._au.nals.append(bytes(nal))
+
     def _finish(self):
         au, bad = self._au, self._au_bad
         self._au, self._fu, self._au_bad = None, None, False
         if au is None or not au.nals:
             return
-        if au.key and self.sps and self.pps and not bad:
+        if au.key and self.params and not bad:
             self._broken = False
         if self._broken or bad:
             self.frames_dropped += 1
@@ -417,3 +486,43 @@ def picture_size(sps) -> Optional[tuple]:
         return (w, h) if 0 < w <= 8192 and 0 < h <= 8192 else None
     except Exception:
         return None
+
+
+def picture_size_h265(sps) -> Optional[tuple]:
+    """(width, height) from an H.265 SPS, or None if it can't be read. For the log only."""
+    try:
+        b = _Bits(sps[2:])
+        b.u(4)                                            # vps id
+        max_sub_layers = b.u(3)
+        b.u(1)
+        b.u(88)                                           # general profile, tier, flags
+        b.u(8)                                            # general level
+        present = [(b.u(1), b.u(1)) for _ in range(max_sub_layers)]
+        if max_sub_layers > 0:
+            for _ in range(max_sub_layers, 8):
+                b.u(2)
+        for profile, level in present:
+            if profile:
+                b.u(88)
+            if level:
+                b.u(8)
+        b.ue()                                            # sps id
+        chroma = b.ue()
+        if chroma == 3:
+            b.u(1)
+        w, h = b.ue(), b.ue()
+        if b.u(1):                                        # conformance window
+            l, r, t, bt = b.ue(), b.ue(), b.ue(), b.ue()
+            cx, cy = (2, 2) if chroma == 1 else ((2, 1) if chroma == 2 else (1, 1))
+            w -= (l + r) * cx
+            h -= (t + bt) * cy
+        return (w, h) if 0 < w <= 8192 and 0 < h <= 8192 else None
+    except Exception:
+        return None
+
+
+def size_of(params) -> Optional[tuple]:
+    """Picture size from RtspClient.params, whichever the codec."""
+    if not params:
+        return None
+    return picture_size_h265(params[2]) if params[0] == "H265" else picture_size(params[1])

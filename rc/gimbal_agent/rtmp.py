@@ -126,6 +126,41 @@ def avc_frame(nals, key, cts=0):
     return bytes([0x17 if key else 0x27, 1]) + (int(cts) & 0xFFFFFF).to_bytes(3, "big") + body
 
 
+# ---------------------------------------------------------------------- FLV video (H.265, "enhanced RTMP")
+# A camera that can only send H.265 (bard's ZR10) is sent as it is, in the enhanced-RTMP
+# format mediamtx reads (FourCC "hvc1"); the server converts it to H.264 (edge/transcode.py).
+HVC1 = b"hvc1"
+FOURCC_HEVC = float(int.from_bytes(HVC1, "big"))       # onMetaData videocodecid for H.265
+
+
+def _rbsp(nal):
+    return nal.replace(b"\x00\x00\x03", b"\x00\x00")
+
+
+def hevc_config_record(vps, sps, pps):
+    """HEVCDecoderConfigurationRecord (ISO 14496-15) from the camera's VPS, SPS and PPS."""
+    r = _rbsp(sps)
+    ptl = r[3:15] if len(r) >= 15 else bytes([1]) + bytes(11)      # profile/tier/level, as in the SPS
+    max_sub_layers = ((r[2] >> 1) & 0x07) if len(r) > 2 else 0
+    out = bytearray([1]) + ptl
+    out += bytes([0xF0, 0x00, 0xFC, 0xFD, 0xF8, 0xF8, 0x00, 0x00])  # 4:2:0, 8 bit, frame rate unknown
+    out += bytes([((max_sub_layers + 1) << 3) | (1 << 2) | 3])         # 4-byte NAL lengths
+    out += bytes([3])
+    for kind, nal in ((32, vps), (33, sps), (34, pps)):
+        out += bytes([0x80 | kind]) + struct.pack(">HH", 1, len(nal)) + nal
+    return bytes(out)
+
+
+def hevc_sequence_start(vps, sps, pps):
+    return bytes([0x80 | (1 << 4) | 0]) + HVC1 + hevc_config_record(vps, sps, pps)
+
+
+def hevc_frame(nals, key, cts=0):
+    body = b"".join(struct.pack(">I", len(n)) + n for n in nals)
+    return (bytes([0x80 | ((1 if key else 2) << 4) | 1]) + HVC1
+            + (int(cts) & 0xFFFFFF).to_bytes(3, "big") + body)
+
+
 # ---------------------------------------------------------------------- chunk stream
 def chunk_message(csid, msg_type, ts, stream_id, payload, chunk_size=CHUNK_SIZE):
     """One message as RTMP chunks: a full (type 0) header, then type 3 continuations."""
@@ -337,18 +372,21 @@ class RtmpPublisher:
                 raise RtmpError("the server refused the video (wrong password or stream name?)")
 
     # ------------------------------------------------------------------ video out
-    def send_metadata(self, width=None, height=None):
-        meta = EcmaArray(videocodecid=7.0, duration=0.0)       # no audiocodecid: video only
+    def send_metadata(self, width=None, height=None, codec="H264"):
+        meta = EcmaArray(videocodecid=FOURCC_HEVC if codec == "H265" else 7.0, duration=0.0)  # video only
         if width and height:
             meta.update(width=float(width), height=float(height))
         self._send(CSID_DATA, DATA_AMF0, 0, self.stream_id, amf_encode("@setDataFrame", "onMetaData", meta))
 
-    def send_sequence_header(self, sps, pps, ts_ms):
-        self._send(CSID_VIDEO, VIDEO, ts_ms, self.stream_id, avc_sequence_header(sps, pps))
+    def send_sequence_header(self, params, ts_ms):
+        """params: ("H264", sps, pps) or ("H265", vps, sps, pps)."""
+        body = hevc_sequence_start(*params[1:]) if params[0] == "H265" else avc_sequence_header(*params[1:])
+        self._send(CSID_VIDEO, VIDEO, ts_ms, self.stream_id, body)
 
-    def send_frame(self, nals, key, ts_ms, cts=0):
+    def send_frame(self, nals, key, ts_ms, cts=0, codec="H264"):
         """ts_ms: decode time; cts: display time minus decode time."""
-        self._send(CSID_VIDEO, VIDEO, ts_ms, self.stream_id, avc_frame(nals, key, cts))
+        body = hevc_frame(nals, key, cts) if codec == "H265" else avc_frame(nals, key, cts)
+        self._send(CSID_VIDEO, VIDEO, ts_ms, self.stream_id, body)
 
     def poll(self):
         """Read whatever the server sent (answer pings, notice a closed connection)

@@ -6,6 +6,8 @@ ConditionPathExists=/etc/agrocast/mediamtx.yml
 
 [Service]
 User=agrocast
+# the release's Python code, for the H.265 -> H.264 converter mediamtx starts (edge/transcode.py)
+EnvironmentFile=-/etc/agrocast/release.env
 ExecStart=/usr/local/bin/mediamtx /etc/agrocast/mediamtx.yml
 Restart=always
 RestartSec=2

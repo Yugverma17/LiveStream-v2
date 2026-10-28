@@ -13,6 +13,7 @@ import json
 import os
 import socket
 import subprocess
+import sys
 import threading
 import time
 import urllib.request
@@ -24,6 +25,7 @@ from rc.gimbal_agent.discovery import Ingest, Server
 from rc.gimbal_agent.rtmp import RtmpPublisher
 
 MEDIAMTX, FFMPEG = os.environ.get("AGROCAST_MEDIAMTX"), os.environ.get("AGROCAST_FFMPEG")
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 pytestmark = pytest.mark.skipif(not (MEDIAMTX and FFMPEG), reason="set AGROCAST_MEDIAMTX and AGROCAST_FFMPEG")
 
 PASS = "0123456789abcdef0123"
@@ -33,10 +35,10 @@ GOOD = Ingest("rtmp://127.0.0.1:21935/", f"drone?user=publisher&pass={PASS}")
 COMMON = "logLevel: warn\nmetrics: no\npprof: no\nplayback: no\nhls: no\nsrt: no\nwebrtc: no\nprotocols: [tcp]\n"
 
 
-def mediamtx(tmp_path, name, body):
+def mediamtx(tmp_path, name, body, env=None):
     conf = tmp_path / f"{name}.yml"
     conf.write_text(COMMON + body)
-    p = subprocess.Popen([MEDIAMTX, str(conf)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    p = subprocess.Popen([MEDIAMTX, str(conf)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
     time.sleep(1.0)
     return p
 
@@ -46,12 +48,19 @@ def camera_server(tmp_path):
                                         "paths:\n  all_others:\n")
 
 
-def edge_server(tmp_path):
+def edge_server(tmp_path, h265=False):
+    """h265: also the converter rule from edge/boot/mediamtx.yml.tmpl (<stream>_h265 -> <stream>),
+    with the server's own programs allowed to publish locally, as on the edge."""
+    local = "  - user: any\n    pass:\n    ips: ['127.0.0.1']\n    permissions:\n      - action: publish\n        path: drone\n"
+    rule = (f"  \"~^(.+)_h265$\":\n    runOnReady: {sys.executable.replace(os.sep, '/')} -m edge.transcode $MTX_PATH $G1\n"
+            "    runOnReadyRestart: yes\n")
     return mediamtx(tmp_path, "edge", "api: yes\napiAddress: 127.0.0.1:29997\nrtmp: yes\nrtmpAddress: :21935\n"
                     "rtsp: yes\nrtspAddress: :28555\nauthMethod: internal\nauthInternalUsers:\n"
                     "  - user: any\n    pass:\n    ips: []\n    permissions:\n      - action: read\n      - action: api\n"
                     f"  - user: publisher\n    pass: {PASS}\n    ips: []\n    permissions:\n      - action: publish\n"
-                    "paths:\n  all_others:\n")
+                    + (local if h265 else "") + "paths:\n" + (rule if h265 else "") + "  all_others:\n",
+                    env={**os.environ, "PYTHONPATH": REPO, "AGROCAST_FFMPEG": FFMPEG or "",
+                         "AGROCAST_TRANSCODE_ENCODER": "-c:v libopenh264 -b:v 3M"} if h265 else None)
 
 
 def camera(size="1280x720", codec="libopenh264", kbps=2500):
@@ -209,3 +218,42 @@ def test_wrong_password_is_reported_then_the_right_one_streams(rig):
     assert not flowing()
     v.discovery.ingest = GOOD                             # the control room / Parameter Store fixed
     assert wait_for(lambda: flowing() and v.state == "sending", 30)
+
+
+def test_h265_only_camera_is_sent_as_is_and_converted_to_h264_on_the_server(tmp_path):
+    """Like bard's ZR10: H.265 only, ignores the switch. The MK15 sends it to drone_h265, the
+    server's converter (edge/transcode.py, started by mediamtx) makes drone in H.264."""
+    procs = {"camsrv": camera_server(tmp_path), "edge": edge_server(tmp_path, h265=True)}
+    procs["cam"] = camera(codec="libkvazaar")
+    v = None
+    try:
+        time.sleep(1.5)
+        v = video.VideoSender(Targets(GOOD), camera_urls=[CAM], connectors=[video._camera_connect_direct],
+                              check_every_s=1.0,
+                              fix_codec=lambda: "the camera said OK but still sends H.265: ...").start()
+
+        def converted():
+            src = edge_path_named("drone_h265")
+            return bool(src and src["ready"] and src["tracks"] == ["H265"]) and flowing()
+        assert wait_for(converted, 40)
+        assert v.state == "sending" and "H.265, converted on the server" in v.summary()
+        out = subprocess.run([FFMPEG, "-v", "error", "-rtsp_transport", "tcp", "-i", "rtsp://127.0.0.1:28555/drone",
+                              "-t", "4", "-f", "null", "-"], capture_output=True, text=True, timeout=30)
+        assert out.returncode == 0 and out.stderr.strip() == ""        # browsers get clean H.264
+        assert picture_size_on_edge() == "1280,720"
+    finally:
+        if v is not None:
+            v.stop()
+        for p in procs.values():
+            p.kill()
+        if os.name == "nt":       # the converter's ffmpeg outlives mediamtx on Windows: stop only ours
+            subprocess.run(["powershell", "-NoProfile", "-Command",
+                            "Get-Process ffmpeg -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq '"
+                            + os.path.normpath(FFMPEG) + "' } | Stop-Process -Force"], capture_output=True)
+
+
+def edge_path_named(name):
+    try:
+        return json.load(urllib.request.urlopen(f"http://127.0.0.1:29997/v3/paths/get/{name}", timeout=2))
+    except Exception:
+        return None

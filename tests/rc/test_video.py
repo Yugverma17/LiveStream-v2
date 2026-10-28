@@ -169,9 +169,14 @@ def test_queue_never_blocks_the_camera_and_skips_to_a_keyframe_when_the_upload_l
 
 
 class FakeCam:
-    def __init__(self, url, connect=None, frames=None):
+    def __init__(self, url, connect=None, allow_h265=False):
         self.url, self.sps, self.pps, self.frames_dropped = url, SPS, PPS, 0
+        self.allow_h265 = allow_h265
         self.t = 0
+
+    @property
+    def params(self):
+        return ("H264", self.sps, self.pps)
 
     def open(self):
         if "bad" in self.url:
@@ -198,13 +203,14 @@ class FakePub:
     def open(self):
         return self
 
-    def send_metadata(self, w, h):
+    def send_metadata(self, w, h, codec="H264"):
         self.sent.append(("meta", w, h))
+        self.codec = codec
 
-    def send_sequence_header(self, sps, pps, ts):
+    def send_sequence_header(self, params, ts):
         self.sent.append(("seq",))
 
-    def send_frame(self, nals, key, ts, cts=0):
+    def send_frame(self, nals, key, ts, cts=0, codec="H264"):
         assert ts >= self.last_ts                                  # never backwards
         self.last_ts = ts
         self.sent.append(("frame", key))
@@ -462,3 +468,81 @@ def test_a_laptop_fighting_over_the_stream_is_named_after_a_few_hang_ups():
     assert not v._kicked(0) and not v._kicked(30)
     assert v._kicked(60)                                   # third hang-up within two minutes
     assert not v._kicked(500)                              # long ago ones don't count
+
+
+# ---------------------------------------------------------------------- H.265 sent as it is (ZR10)
+VPS265 = bytes.fromhex("40010c01ffff016000000300b0000003000003005d95980900")
+SPS265 = bytes.fromhex("420101016000000300b0000003000003005da00280802d16595964924dc04040400000030040000006"
+                       "02")
+PPS265 = bytes.fromhex("4401c172b46240")
+IDR265 = bytes([0x26, 0x01]) + bytes(range(256)) * 2          # IDR_W_RADL
+TRAIL265 = bytes([0x02, 0x01]) + b"\x33" * 90
+
+
+def fu265(nal, size=150):
+    t, body = (nal[0] >> 1) & 0x3F, nal[2:]
+    parts = [body[i:i + size] for i in range(0, len(body), size)]
+    return [bytes([(nal[0] & 0x81) | (49 << 1), nal[1], (0x80 if i == 0 else 0) | (0x40 if i == len(parts) - 1 else 0) | t])
+            + p for i, p in enumerate(parts)]
+
+
+def ap265(*nals):
+    return bytes([48 << 1, 1]) + b"".join(struct.pack(">H", len(n)) + n for n in nals)
+
+
+def test_h265_camera_read_as_it_is_when_allowed():
+    pk = [rtp(1, 9000, ap265(VPS265, SPS265, PPS265))]
+    pk += [rtp(2 + i, 9000, p, i == len(fu265(IDR265)) - 1) for i, p in enumerate(fu265(IDR265))]
+    n = 2 + len(fu265(IDR265))
+    pk += [rtp(n, 12000, TRAIL265, True)]
+    cam = CameraServer(pk, codec="H265")
+    client = rtsp.RtspClient(f"rtsp://127.0.0.1:{cam.port}/video1", allow_h265=True).open()
+    try:
+        first, second = client.read_frame(), client.read_frame()
+    finally:
+        client.close()
+    assert client.codec == "H265" and client.params == ("H265", VPS265, SPS265, PPS265)
+    assert first.key and first.nals == [VPS265, SPS265, PPS265, IDR265]
+    assert not second.key and second.nals == [TRAIL265]
+
+
+def test_h265_sent_in_enhanced_rtmp_to_the_converted_path():
+    seq = rtmp.hevc_sequence_start(VPS265, SPS265, PPS265)
+    assert seq[0] == 0x90 and seq[1:5] == b"hvc1" and seq[5] == 1           # SequenceStart, version 1
+    assert seq[-len(PPS265):] == PPS265 and VPS265 in seq and SPS265 in seq
+    fr = rtmp.hevc_frame([IDR265], True, 40)
+    assert fr[0] == 0x91 and fr[1:5] == b"hvc1" and fr[5:8] == (40).to_bytes(3, "big")
+    assert fr[8:12] == struct.pack(">I", len(IDR265)) and fr[12:] == IDR265
+    assert video.h265_key("drone2?user=publisher&pass=x") == "drone2_h265?user=publisher&pass=x"
+    assert video._parameter_set(VPS265, "H265") and not video._parameter_set(IDR265, "H265")
+
+
+def test_camera_that_wont_switch_is_sent_as_h265_to_its_own_path():
+    class H265Cam(FakeCam):
+        def open(self):
+            if not self.allow_h265:
+                raise rtsp.UnsupportedCodec("the camera sends H265")
+            return self
+
+        @property
+        def params(self):
+            return ("H265", VPS265, SPS265, PPS265)
+
+        def read_frame(self):
+            time.sleep(0.01)
+            self.t += 33
+            return rtsp.Frame(self.t, [IDR265] if self.t % 330 == 33 else [TRAIL265], self.t % 330 == 33)
+
+    FakePub.made = []
+    v = video.VideoSender(Targets(Server("http://1.1.1.1:5000", "k", "central", A)), camera_urls=["rtsp://cam/main.264"],
+                          rtsp_factory=H265Cam, rtmp_factory=FakePub, connectors=[None],
+                          fix_codec=lambda: "the camera said OK but still sends H.265: ...")
+    v._stop.wait = lambda t: v._stop.is_set()
+    v.start()
+    try:
+        assert wait_for(lambda: FakePub.made and len(FakePub.made[0].sent) > 2)
+        pub = FakePub.made[0]
+        assert pub.key == "drone_h265?user=publisher&pass=a" and pub.codec == "H265"
+        assert pub.sent[2] == ("frame", True) and "converted on the server" in v.summary()
+    finally:
+        v.stop()

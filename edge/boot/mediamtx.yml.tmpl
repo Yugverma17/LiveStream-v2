@@ -52,4 +52,10 @@ authInternalUsers:
       - action: read
 
 paths:
+  # An MK15 whose camera can only send H.265 (e.g. a ZR10) publishes "<stream>_h265";
+  # browsers need H.264, so it is converted into "<stream>" here (edge/transcode.py, on the GPU
+  # if the server has one). The portal and the AI worker just read "<stream>" as usual.
+  "~^(.+)_h265$":
+    runOnReady: /opt/agrocast/python -m edge.transcode $MTX_PATH $G1
+    runOnReadyRestart: yes
   all_others:

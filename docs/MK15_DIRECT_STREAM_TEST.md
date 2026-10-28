@@ -58,11 +58,20 @@ What else it copes with, each tested against two real mediamtx 1.9 + ffmpeg
 | Server stopped, restarted or given a new IP | retries in 2-10 s, asks central again; resumes by itself |
 | Picture changes (Main / Thermal / Both, other size) | a fresh stream on the server, about 1 s gap |
 | Camera sends H.265 (now or after a view switch) | asks the camera for H.264, then carries on |
+| Camera can't be switched to H.264 (bard's ZR10 says OK and keeps H.265) | sends its H.265 as it is to `<stream>_h265`; the server converts it to H.264 into `<stream>` (`edge/transcode.py`, started by mediamtx; GPU if there is one). MK15 shows "sending ... (H.265, converted on the server)" |
 | Upload slower than the camera's bitrate | skips to the next keyframe, never more than 1.5 s behind; logged as "skipped N frames" |
 | Wrong / changed publish password | "the server refused the video"; resumes when discovery gives the right one |
 | Camera with B-frames | decode/display times kept apart (one glitch when first seen) |
 | Wi-Fi takes the camera's traffic | camera connection tied to the drone link (as the gimbal) |
 | Another sender (older launcher's OBS) on the same drone | MK15 says "another sender keeps taking this drone's stream - close OBS" |
+
+Rolling out the H.265 conversion (needs both halves; edge first):
+1. Deploy central (it carries the new edge and MK15 code).
+2. Control room: Publish the server code, then **Deploy** each server whose drone has an
+   H.265-only camera (mediamtx gets the `_h265` rule, its service the release's PYTHONPATH).
+3. Then Publish the remote code. Until the server has the converter, an H.265-only camera
+   shows no video, as before.
+Cost: the conversion uses the server's GPU (AI plan) or about one CPU core at 720p (live plan).
 
 Known limits:
 - Laptops still have the launcher from before the switch: it stops OBS only when it starts
