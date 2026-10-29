@@ -27,6 +27,7 @@ LINK_PREFIX = "192.168.144."               # the MK15's own address on the drone
 SILENT_BEFORE_LINK = 3                     # queries in a row with no reply before trying the link
 LINK_RETRY_S = 30.0
 ACK_WAIT_S = 0.3                           # a zoom reply later than this: logged as "no answer"
+SLIDER_ACK_WAIT_S = 3.0                    # the slider's: the camera may answer only once it got there
 
 
 def bind_to_drone_link(sock, prefix=LINK_PREFIX):
@@ -104,7 +105,7 @@ class Gimbal:
         self.sock = sock or socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.settimeout(0.05)
         self._lock = threading.RLock()      # state shared by the control loop and the camera thread
-        self._pending = {}                  # cmd id -> (sent at, on reply, on no reply): zoom acks
+        self._pending = {}                  # cmd id -> (answer due by, on reply, on no reply): zoom acks
         self._waiting = {}                  # cmd id -> [event, reply]: queries waiting (receiver on)
         self._receiver = None
         self._receiver_stop = threading.Event()
@@ -220,10 +221,10 @@ class Gimbal:
         except OSError as e:
             log.warning("Gimbal send error: %s", e)
 
-    def _send_acked(self, cmd_id, payload, on_reply, on_silence):
+    def _send_acked(self, cmd_id, payload, on_reply, on_silence, wait=ACK_WAIT_S):
         """No waiting: the reply (or its absence) is handled when it comes / by poll_replies()."""
         with self._lock:
-            self._pending[cmd_id] = (self.clock(), on_reply, on_silence)
+            self._pending[cmd_id] = (self.clock() + wait, on_reply, on_silence)
         self._send(cmd_id, payload)
 
     def poll_replies(self, limit=32):
@@ -248,7 +249,7 @@ class Gimbal:
                 self._dispatch(cmd_id, data)
         now = self.clock()
         with self._lock:
-            late = [k for k, (sent, _, _) in self._pending.items() if now - sent > ACK_WAIT_S]
+            late = [k for k, (due, _, _) in self._pending.items() if now > due]
             late = [self._pending.pop(k) for k in late]
         for _, _, on_silence in late:
             on_silence()
@@ -418,7 +419,8 @@ class Gimbal:
             self.known_zoom = level
             log.info("[ZOOM] slider %.1fx: camera answered %s", level, ack.hex())
         self._send_acked(siyi.ABSOLUTE_ZOOM, siyi.absolute_zoom_payload(level), on_reply,
-                         lambda: log.info("[ZOOM] slider %.1fx: NO ANSWER", level))
+                         lambda: log.info("[ZOOM] slider %.1fx: NO ANSWER in %.0f s", level, SLIDER_ACK_WAIT_S),
+                         wait=SLIDER_ACK_WAIT_S)
 
     def read_zoom(self):
         """The current zoom for the readout. A ZT6 answers the "current zoom" request (0x18)

@@ -170,9 +170,11 @@ def run(state_dir, should_stop, gimbal=None, http=None, clock=time.time, sleep=N
     link = ServerLink(Discovery(cfg, **({"http": http} if http else {})), cfg.camera_id)
     bridge = Bridge(gimbal, link).start()             # its poller and camera threads
     if video is None:
+        from .camera_codec import CameraCodec, lower_bitrate
         from .video import VideoSender
         video = VideoSender(Discovery(cfg, **({"http": http} if http else {})),
-                            camera_urls=[cfg.camera_rtsp] if cfg.camera_rtsp else None)
+                            camera_urls=[cfg.camera_rtsp] if cfg.camera_rtsp else None,
+                            tune_bitrate=lambda: lower_bitrate(CameraCodec()))
     try:
         video.start()
     except Exception:

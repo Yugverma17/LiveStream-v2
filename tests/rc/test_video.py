@@ -377,7 +377,7 @@ def test_h265_camera_is_switched_to_h264_keeping_its_size_at_a_mobile_bitrate():
     result, cam = switch("apply")
     assert result == "switched the camera to H.264"
     sets = [p for c, p in cam.sent if c == 0x21]
-    assert sets == [bytes([1, 1]) + struct.pack("<HHH", 1920, 1080, 3000) + bytes(1)]   # main only: it worked
+    assert sets == [bytes([1, 1]) + struct.pack("<HHH", 1920, 1080, 2000) + bytes(1)]   # main only: it worked
     from rc.gimbal_agent.camera_codec import CameraCodec, switch_to_h264
     assert switch_to_h264(CameraCodec(sock_factory=lambda: cam, link_binder=None)) == "the camera already sends H.264"
 
@@ -571,3 +571,107 @@ def test_direct_h264_is_preferred_even_after_falling_back_to_conversion():
         assert FakePub.made[0].codec == "H264"
     finally:
         v.stop()
+
+
+
+# ---------------------------------------------------------------------- weak mobile uplink (bard Drone 2, 2026-10-29)
+def lagging(q, start, until, step=33):
+    """The upload stalls: frames pile up until the queue skips."""
+    t = start
+    q.put(F(t, True))
+    while t < until:
+        t += step
+        q.put(F(t))
+    return t
+
+
+def test_skips_that_keep_coming_allow_more_delay_instead_of_freezing():
+    q = video.FrameQueue()
+    assert q.max_lag_ms == video.MAX_LAG_MS
+    t = lagging(q, 0, 700)                                       # one skip: could be a blip
+    assert q.dropped and q.max_lag_ms == video.MAX_LAG_MS
+    lagging(q, t + 5000, t + 5700)                               # another within 20 s: the link can't keep up
+    assert q.max_lag_ms == video.SLOW_LAG_MS
+    q.put(F(t + 6000, True))
+    for x in range(t + 6033, t + 6033 + 1200, 33):               # 1.2 s behind: no longer skipped
+        q.put(F(x))
+    assert len(q.frames) > 30
+
+
+def test_far_apart_skips_keep_the_short_delay():
+    q = video.FrameQueue()
+    t = lagging(q, 0, 700)
+    lagging(q, t + video.SLOW_WINDOW_MS + 1000, t + video.SLOW_WINDOW_MS + 1700)
+    assert q.max_lag_ms == video.MAX_LAG_MS
+
+
+def test_after_five_quiet_minutes_the_short_delay_is_tried_again():
+    q = video.FrameQueue()
+    t = lagging(q, 0, 700)
+    t = lagging(q, t + 1000, t + 1700)
+    assert q.max_lag_ms == video.SLOW_LAG_MS
+    q.restart()
+    q.put(F(t + 100, True))
+    q.frames.clear()
+    q.put(F(t + video.FAST_AGAIN_MS - 1000))
+    assert q.max_lag_ms == video.SLOW_LAG_MS
+    q.frames.clear()                                             # (the upload keeps up meanwhile)
+    q.put(F(t + video.FAST_AGAIN_MS + 2000))
+    assert q.max_lag_ms == video.MAX_LAG_MS
+
+
+class BitrateCam(FakeCamUdp):
+    """An H.264 camera with a bitrate; mode as FakeCamUdp ("apply", "ignore", "refuse")."""
+
+    def __init__(self, mode="apply", kbps=3000, enc=1):
+        super().__init__(mode)
+        self.kbps, self.enc = kbps, {0: enc, 1: enc, 2: enc}
+
+    def sendto(self, data, addr):
+        from rc.gimbal_agent import siyi
+        cmd, payload = siyi.parse_packet(data)
+        self.sent.append((cmd, payload))
+        if cmd == 0x20:
+            body = bytes([payload[0], self.enc[payload[0]]]) + struct.pack("<HHH", 1920, 1080, self.kbps) + bytes([30])
+        else:
+            if self.mode == "apply":
+                self.kbps = struct.unpack("<H", payload[6:8])[0]
+            body = bytes([payload[0], 0 if self.mode == "refuse" else 1])
+        self.reply = siyi.build_packet(cmd, body, 0)
+
+
+def lower(cam):
+    from rc.gimbal_agent.camera_codec import CameraCodec, lower_bitrate
+    return lower_bitrate(CameraCodec(sock_factory=lambda: cam, link_binder=None), sleep=lambda s: None)
+
+
+def test_the_camera_is_asked_for_a_mobile_bitrate_keeping_its_picture():
+    cam = BitrateCam(kbps=3000)
+    assert lower(cam) == "the camera now sends 2000 kbps (was 3000)"
+    assert [p for c, p in cam.sent if c == 0x21] == [bytes([1, 1]) + struct.pack("<HHH", 1920, 1080, 2000) + bytes(1)]
+    assert lower(cam) == "the camera sends 2000 kbps already"                    # once is enough
+    assert not [c for c, _ in cam.sent[3:] if c == 0x21]
+
+
+def test_bitrate_answers_that_change_nothing_are_said_so():
+    assert "still reports 3000 kbps" in lower(BitrateCam("ignore"))
+    assert "refused" in lower(BitrateCam("refuse"))
+    h265 = BitrateCam(enc=2)
+    assert "H.265" in lower(h265) and not [c for c, _ in h265.sent if c == 0x21]   # that's switch_to_h264's job
+
+
+def test_sender_asks_an_h264_camera_for_the_mobile_bitrate_once():
+    asked = []
+    FakePub.made = []
+    d = Targets(Server("http://1.1.1.1:5000", "k", "central", A))
+    v = video.VideoSender(d, camera_urls=["rtsp://cam/main.264"], rtsp_factory=FakeCam, rtmp_factory=FakePub,
+                          connectors=[None], tune_bitrate=lambda: asked.append(1) or "the camera now sends 2000 kbps")
+    v.start()
+    try:
+        assert wait_for(lambda: asked and FakePub.made and len(FakePub.made[0].sent) > 2)
+        v._tune_soon()                                             # as on a camera reconnect
+        time.sleep(0.2)
+        assert asked == [1]                                       # not again within TUNE_EVERY_S
+    finally:
+        v.stop()
+    assert video.VideoSender(d).tune_bitrate is None              # tests and old callers: never asks

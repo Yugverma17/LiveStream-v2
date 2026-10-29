@@ -428,3 +428,23 @@ def test_receiver_follows_the_socket_to_the_drone_link():
         g.stop_receiver()
         g.sock.close()
         cam.close()
+
+
+
+def test_the_zoom_slider_waits_longer_for_its_answer(caplog):
+    """A ZR10 answers the slider once it got there (seen: "NO ANSWER" after 0.3 s for 12x)."""
+    import logging
+    caplog.set_level(logging.INFO, logger="gimbal")
+    sock, clock = FakeSocket(), Clock(10.0)
+    g = Gimbal(sock=sock, link_binder=None, clock=clock)
+    g.send_absolute_zoom(12)
+    clock.t = 12.0
+    g.poll_replies()
+    assert "NO ANSWER" not in caplog.text
+    sock.replies.append(reply(siyi.ABSOLUTE_ZOOM, b"\x01"))
+    g.poll_replies()
+    assert g.known_zoom == 12.0 and "camera answered" in caplog.text
+    g.send_absolute_zoom(20)
+    clock.t = 15.5
+    g.poll_replies()
+    assert "slider 20.0x: NO ANSWER in 3 s" in caplog.text

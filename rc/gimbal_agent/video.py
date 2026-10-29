@@ -12,7 +12,11 @@ Why it stays sharp and doesn't stall (what went wrong with earlier phone-side st
     camera's stream (which would freeze the picture on the MK15 too);
   * if the upload falls behind by more than MAX_LAG_MS, the waiting frames are dropped and
     sending resumes at the next keyframe: a short skip instead of a growing delay or a
-    smeared picture; the drops are counted in the log so the bitrate can be set to fit;
+    smeared picture; the drops are counted in the log so the bitrate can be set to fit.
+    When that keeps happening (a weak mobile link), up to SLOW_LAG_MS is allowed instead:
+    a bit more delay rather than a picture that keeps freezing; MAX_LAG_MS is tried again
+    after FAST_AGAIN_MS without a skip;
+  * the camera is asked for a bitrate a mobile uplink keeps up with (camera_codec.MOBILE_KBPS);
   * lost connections are retried within seconds, and the server is looked up again every
     CHECK_EVERY_S, so a restarted server (new IP) or a switch back to the laptop is followed.
 
@@ -37,20 +41,26 @@ CAMERA_URLS = ("rtsp://192.168.144.25:8554/main.264",     # ZR10, A8 mini, A2 mi
 CHECK_EVERY_S = 30.0          # ask central where to send (new IP, laptop/MK15 switch)
 RETRY_S = (2.0, 5.0, 10.0)    # waits after failures in a row
 MAX_LAG_MS = 500              # upload this far behind the camera: skip to the next keyframe
-                              # (was 1500: the picture could trail the camera by 1.5 s, which
-                              # made aiming the gimbal feel slow)
+                              # (1500 let the picture trail the camera by 1.5 s: aiming felt slow)
+SLOW_LAG_MS = 1500            # ... unless skips keep coming: then this far (fewer freezes)
+SLOW_AFTER = 2                # skips within SLOW_WINDOW_MS that mean "the link can't keep up"
+SLOW_WINDOW_MS = 20000
+FAST_AGAIN_MS = 300000        # this long without a skip: back to MAX_LAG_MS
+TUNE_EVERY_S = 600.0          # asking the camera for a lower bitrate: at most this often
 STATS_EVERY_S = 30.0
 
 
 class FrameQueue:
     """Frames from the camera waiting to be sent. Never blocks the camera side."""
 
-    def __init__(self, max_lag_ms=MAX_LAG_MS):
+    def __init__(self, max_lag_ms=MAX_LAG_MS, slow_lag_ms=SLOW_LAG_MS):
+        self.fast_ms, self.slow_ms = max_lag_ms, max(slow_lag_ms, max_lag_ms)
         self.max_lag_ms = max_lag_ms
         self.frames = collections.deque()
         self.cond = threading.Condition()
         self.need_key = True
         self.dropped = 0
+        self.skips = collections.deque()              # camera times of recent skips
 
     def put(self, frame):
         with self.cond:
@@ -58,6 +68,9 @@ class FrameQueue:
                 self.dropped += len(self.frames)          # the upload can't keep up
                 self.frames.clear()
                 self.need_key = True
+                self._skipped(frame.ts_ms)
+            else:
+                self._maybe_fast_again(frame.ts_ms)
             if self.need_key and not frame.key:
                 self.dropped += 1
                 return
@@ -76,6 +89,29 @@ class FrameQueue:
         with self.cond:
             self.frames.clear()
             self.need_key = True
+            self.skips.clear()                        # (a new camera session's times start anew)
+
+    def _skipped(self, ts_ms):
+        self.skips.append(ts_ms)
+        while self.skips and ts_ms - self.skips[0] > SLOW_WINDOW_MS:
+            self.skips.popleft()
+        if self.max_lag_ms < self.slow_ms and len(self.skips) >= SLOW_AFTER:
+            self.max_lag_ms = self.slow_ms
+            log.info("[VIDEO] the upload keeps falling behind: allowing up to %.1f s of delay "
+                     "instead of skipping", self.slow_ms / 1000)
+
+    def _maybe_fast_again(self, ts_ms):
+        if self.max_lag_ms == self.fast_ms:
+            return
+        last = self.skips[-1] if self.skips else None
+        if last is None or ts_ms < last:              # camera clock restarted
+            self.skips.clear()
+            self.skips.append(ts_ms)
+        elif ts_ms - last >= FAST_AGAIN_MS:
+            self.max_lag_ms = self.fast_ms
+            self.skips.clear()
+            log.info("[VIDEO] no skips for %.0f min: back to at most %.1f s of delay",
+                     FAST_AGAIN_MS / 60000, self.fast_ms / 1000)
 
 
 class Timeline:
@@ -151,7 +187,7 @@ def _camera_connect_over_link(host, port, timeout):
 class VideoSender:
     def __init__(self, discovery, camera_urls=None, rtsp_factory=RtspClient, rtmp_factory=RtmpPublisher,
                  connectors=(_camera_connect_direct, _camera_connect_over_link), clock=time.monotonic,
-                 check_every_s=CHECK_EVERY_S, fix_codec=None):
+                 check_every_s=CHECK_EVERY_S, fix_codec=None, tune_bitrate=None):
         self.discovery = discovery
         self.camera_urls = list(camera_urls or CAMERA_URLS)
         self.rtsp_factory, self.rtmp_factory = rtsp_factory, rtmp_factory
@@ -162,6 +198,9 @@ class VideoSender:
         self.fix_codec = fix_codec or (lambda: switch_to_h264(CameraCodec()))
         self._codec_tried_at = None
         self._codec_result = ""
+        # an H.264 camera is asked for a mobile bitrate (service.py passes lower_bitrate); None: never
+        self.tune_bitrate = tune_bitrate
+        self._tuned_at = None
         self.queue = FrameQueue()
         self._stop = threading.Event()
         self._wake = threading.Event()
@@ -305,6 +344,8 @@ class VideoSender:
                         # again first (a swapped camera, or one that drifted back to H.265)
                         self._close_camera()
                         raise UnsupportedCodec("the camera sends H.265")
+                    if getattr(self.camera, "codec", "H264") == "H264":
+                        self._tune_soon()
                     self.queue.restart()
                 frame = self.camera.read_frame()
                 fails = 0
@@ -342,6 +383,23 @@ class VideoSender:
                 self._set("camera", f"{e}")
                 self._stop.wait(RETRY_S[min(fails, len(RETRY_S) - 1)])
                 fails += 1
+
+    def _tune_soon(self):
+        """Ask the camera for a mobile bitrate, on a thread of its own (it takes a few seconds
+        and the camera may restart its stream): at most every TUNE_EVERY_S."""
+        if self.tune_bitrate is None:
+            return
+        now = self.clock()
+        if self._tuned_at is not None and now - self._tuned_at < TUNE_EVERY_S:
+            return
+        self._tuned_at = now
+
+        def run():
+            try:
+                log.info("[VIDEO] bitrate: %s", self.tune_bitrate())
+            except Exception as ex:
+                log.warning("[VIDEO] asking the camera for a lower bitrate failed: %s", ex)
+        threading.Thread(target=run, name="video-bitrate", daemon=True).start()
 
     def _may_try_codec(self, every_s=60.0):
         """Asking the camera to switch takes a few seconds: at most once a minute."""

@@ -26,6 +26,9 @@ REQUEST_CODEC, SEND_CODEC = 0x20, 0x21
 MAIN_STREAM = 1
 H264, H265 = 1, 2
 NAMES = {H264: "H.264", H265: "H.265"}
+# what a mobile uplink keeps up with: at 3 Mbps bard Drone 2's MK15 skipped up to 420 of 900
+# frames in 30 s (each skip freezes the picture until the next keyframe)
+MOBILE_KBPS = 2000
 
 
 class CameraCodec:
@@ -85,7 +88,7 @@ class CameraCodec:
         return d[1] == 1
 
 
-def switch_to_h264(codec, max_kbps=3000, settle_s=6.0, sleep=None):
+def switch_to_h264(codec, max_kbps=MOBILE_KBPS, settle_s=6.0, sleep=None):
     """Ask the camera to send H.264 (same picture size, at most max_kbps) and check that it
     really did: the ZR10 answers OK to the main stream (1) and carries on with H.265, so
     then the recording (0) and sub (2) streams are tried too, since some cameras feed RTSP
@@ -134,3 +137,31 @@ def switch_to_h264(codec, max_kbps=3000, settle_s=6.0, sleep=None):
     if False in answers:
         return "the camera refused to switch to H.264"
     return "the camera didn't answer the switch"
+
+
+def lower_bitrate(codec, target_kbps=MOBILE_KBPS, settle_s=6.0, sleep=None):
+    """An H.264 camera sending more than target_kbps is asked for target_kbps (same picture
+    size), and checked. Returns a short sentence for the log."""
+    import time
+    sleep = sleep or time.sleep
+    spec = codec.query(MAIN_STREAM)
+    if spec is None:
+        return "the camera didn't answer the codec question"
+    if spec["encoding"] != H264:
+        return f"the camera sends {spec['codec']}: bitrate left as it is"
+    if spec["kbps"] and spec["kbps"] <= target_kbps:
+        return f"the camera sends {spec['kbps']} kbps already"
+    w, h = (spec["width"], spec["height"]) if spec["width"] and spec["height"] else (1920, 1080)
+    ok = codec.set_h264(w, h, target_kbps)
+    log.info("[CODEC] main stream %d -> %d kbps (%dx%d): camera %s", spec["kbps"], target_kbps, w, h,
+             {True: "said OK", False: "refused", None: "did not answer"}[ok])
+    if not ok:
+        return f"the camera {'refused' if ok is False else 'did not answer'}: still {spec['kbps']} kbps"
+    waited, now = 0.0, None
+    while waited < settle_s:
+        sleep(1.0)
+        waited += 1.0
+        now = codec.query(MAIN_STREAM)
+        if now and now["kbps"] and now["kbps"] <= target_kbps:
+            return f"the camera now sends {now['kbps']} kbps (was {spec['kbps']})"
+    return f"the camera said OK but still reports {now['kbps'] if now else spec['kbps']} kbps"
