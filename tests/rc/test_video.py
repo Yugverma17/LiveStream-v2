@@ -675,3 +675,60 @@ def test_sender_asks_an_h264_camera_for_the_mobile_bitrate_once():
     finally:
         v.stop()
     assert video.VideoSender(d).tune_bitrate is None              # tests and old callers: never asks
+
+
+
+# ---------------------------------------------------------------------- ZT6 "Both" view (bard Drone 2, 2026-10-29)
+class H265UnlessAllowed(FakeCam):
+    """The ZT6 in Both: H.265 only; taken when the sender allows H.265 (the server converts it)."""
+    opened_with = []
+
+    def __init__(self, url, connect=None, allow_h265=False):
+        super().__init__(url, connect, allow_h265)
+        H265UnlessAllowed.opened_with.append(allow_h265)
+
+    def open(self):
+        if not self.allow_h265:
+            raise rtsp.UnsupportedCodec("the camera sends H265")
+        return self
+
+    codec = "H265"
+
+    @property
+    def params(self):
+        return ("H265", b"vps", SPS, PPS)
+
+
+def test_in_both_view_h265_is_sent_as_it_is_and_the_camera_is_never_asked_to_switch():
+    """Asking the ZT6 for H.264 in Both stopped its video until it was switched off and on."""
+    asked = []
+    H265UnlessAllowed.opened_with = []
+    FakePub.made = []
+    d = Targets(Server("http://1.1.1.1:5000", "k", "central", A))
+    v = video.VideoSender(d, camera_urls=["rtsp://cam/video1"], rtsp_factory=H265UnlessAllowed, rtmp_factory=FakePub,
+                          connectors=[None], fix_codec=lambda: asked.append(1) or "switched the camera to H.264",
+                          view=lambda: "split")
+    v._stop.wait = lambda t: v._stop.is_set()
+    v.start()
+    try:
+        assert wait_for(lambda: FakePub.made and any(s[0] == "frame" for s in FakePub.made[-1].sent))
+        assert asked == [] and v.h265_passthrough and True in H265UnlessAllowed.opened_with
+        assert FakePub.made[-1].key.startswith("drone_h265")                  # the server converts it
+    finally:
+        v.stop()
+
+
+def test_outside_both_view_an_h265_camera_is_still_asked_to_switch():
+    asked = []
+    d = Targets(Server("http://1.1.1.1:5000", "k", "central", A))
+    v = video.VideoSender(d, camera_urls=["rtsp://cam/video1"], rtsp_factory=H265UnlessAllowed, rtmp_factory=FakePub,
+                          connectors=[None], fix_codec=lambda: asked.append(1) or "the camera refused",
+                          view=lambda: "thermal")
+    v._stop.wait = lambda t: v._stop.is_set()
+    v.start()
+    try:
+        assert wait_for(lambda: asked)
+    finally:
+        v.stop()
+    broken = video.VideoSender(d, view=lambda: 1 / 0)                         # a failing view: as if not known
+    assert broken._in_both_view() is False

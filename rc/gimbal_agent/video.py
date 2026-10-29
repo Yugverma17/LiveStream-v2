@@ -187,7 +187,7 @@ def _camera_connect_over_link(host, port, timeout):
 class VideoSender:
     def __init__(self, discovery, camera_urls=None, rtsp_factory=RtspClient, rtmp_factory=RtmpPublisher,
                  connectors=(_camera_connect_direct, _camera_connect_over_link), clock=time.monotonic,
-                 check_every_s=CHECK_EVERY_S, fix_codec=None, tune_bitrate=None):
+                 check_every_s=CHECK_EVERY_S, fix_codec=None, tune_bitrate=None, view=None):
         self.discovery = discovery
         self.camera_urls = list(camera_urls or CAMERA_URLS)
         self.rtsp_factory, self.rtmp_factory = rtsp_factory, rtmp_factory
@@ -201,6 +201,10 @@ class VideoSender:
         # an H.264 camera is asked for a mobile bitrate (service.py passes lower_bitrate); None: never
         self.tune_bitrate = tune_bitrate
         self._tuned_at = None
+        # the ZT6/ZT30 view picked in the portal (the gimbal's; None: not known). In "split" (Both)
+        # a ZT6 sends H.265 by design, and asking it for H.264 there stopped its video until it
+        # was switched off and on (bard Drone 2, 2026-10-29): there it is sent as it is
+        self.view = view or (lambda: None)
         self.queue = FrameQueue()
         self._stop = threading.Event()
         self._wake = threading.Event()
@@ -339,7 +343,8 @@ class VideoSender:
                     self.camera = self._open_camera()
                     if self.camera is None:
                         continue
-                    if getattr(self.camera, "codec", "H264") == "H265" and self._may_try_codec():
+                    if getattr(self.camera, "codec", "H264") == "H265" and self._may_try_codec() \
+                            and not self._in_both_view():
                         # direct H.264 has less delay than converting on the server: ask the camera
                         # again first (a swapped camera, or one that drifted back to H.265)
                         self._close_camera()
@@ -359,6 +364,13 @@ class VideoSender:
             except UnsupportedCodec as e:
                 self._close_camera()
                 now = self.clock()
+                if self._in_both_view():
+                    if not self.h265_passthrough:
+                        log.info("[VIDEO] Both view: the camera sends H.265 there - sending it as it is, "
+                                 "the server converts it (no codec switch in this view)")
+                    self.h265_passthrough = True
+                    self._stop.wait(0.5)
+                    continue
                 if self._may_try_codec():
                     self._codec_tried_at = now
                     self._set("error", "the camera sends H.265 - asking it to switch to H.264...")
@@ -383,6 +395,12 @@ class VideoSender:
                 self._set("camera", f"{e}")
                 self._stop.wait(RETRY_S[min(fails, len(RETRY_S) - 1)])
                 fails += 1
+
+    def _in_both_view(self):
+        try:
+            return self.view() == "split"
+        except Exception:
+            return False
 
     def _tune_soon(self):
         """Ask the camera for a mobile bitrate, on a thread of its own (it takes a few seconds

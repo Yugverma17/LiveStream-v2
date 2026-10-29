@@ -174,7 +174,8 @@ def run(state_dir, should_stop, gimbal=None, http=None, clock=time.time, sleep=N
         from .video import VideoSender
         video = VideoSender(Discovery(cfg, **({"http": http} if http else {})),
                             camera_urls=[cfg.camera_rtsp] if cfg.camera_rtsp else None,
-                            tune_bitrate=lambda: lower_bitrate(CameraCodec()))
+                            tune_bitrate=lambda: lower_bitrate(CameraCodec()),
+                            view=lambda: getattr(gimbal, "view", None))
     try:
         video.start()
     except Exception:

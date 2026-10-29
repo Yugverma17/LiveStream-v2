@@ -138,6 +138,29 @@ function lowLatencyReceiver(receiver){
     else if('playoutDelayHint' in receiver)receiver.playoutDelayHint=0;
   }catch(e){}
 }
+// A drone's stream restarts when its picture changes (ZT6 Thermal / Main / Both): reconnect
+// soon, then less often (the server takes the new stream within a few seconds)
+let camRetries={};
+function retryCamera(cam,pc){
+  if(streamPCs[cam.id]!==pc)return;              // already reconnected or closed
+  const n=camRetries[cam.id]||0;camRetries[cam.id]=n+1;
+  setTimeout(()=>{if(streamPCs[cam.id]===pc)connectCamera(cam);},[1000,2000,4000,6000][Math.min(n,3)]);
+}
+// A picture that stops moving (the stream restarted, the connection stays up) counts as offline
+function watchPicture(cam,pc,video){
+  let last=-1,still=0;
+  const t=setInterval(()=>{
+    if(streamPCs[cam.id]!==pc){clearInterval(t);return;}
+    if(document.hidden){still=0;return;}          // (background tabs may not update the picture)
+    const now=video.currentTime;
+    if(now>0&&now===last){
+      if(++still>=3){clearInterval(t);setStreamLive(cam.id,false);retryCamera(cam,pc);}
+    }else{
+      if(now>0&&now>last)camRetries[cam.id]=0;
+      still=0;last=now;
+    }
+  },1000);
+}
 async function connectCamera(cam){
   const type=camStreamType[cam.id]||'raw';
   const path=type==='ai'?cam.ai_stream:cam.stream;
@@ -148,8 +171,9 @@ async function connectCamera(cam){
   if(streamPCs[cam.id]){try{streamPCs[cam.id].close();}catch(e){}delete streamPCs[cam.id];}
   const offlineText=document.getElementById('offline-text-'+cam.id);
   if(offlineText){offlineText.textContent='Connecting…';offlineText.classList.add('connecting');}
+  let pc=null;
   try{
-    const pc=new RTCPeerConnection({iceServers:[
+    pc=new RTCPeerConnection({iceServers:[
       {urls:'stun:stun.l.google.com:19302'}
       // TURN server removed 2026-07-30: pointed at 13.233.127.84, the OLD/original
       // AWS account's server, which no longer exists post-migration. A dead TURN
@@ -159,10 +183,12 @@ async function connectCamera(cam){
     ]});
     streamPCs[cam.id]=pc;
     const ms=new MediaStream();video.srcObject=ms;
-    pc.ontrack=evt=>{lowLatencyReceiver(evt.receiver);ms.addTrack(evt.track);video.play().catch(()=>{});setStreamLive(cam.id,true);};
+    let watched=false;
+    pc.ontrack=evt=>{lowLatencyReceiver(evt.receiver);ms.addTrack(evt.track);video.play().catch(()=>{});setStreamLive(cam.id,true);
+      if(!watched){watched=true;watchPicture(cam,pc,video);}};
     pc.oniceconnectionstatechange=()=>{
       if(pc.iceConnectionState==='disconnected'||pc.iceConnectionState==='failed'){
-        setStreamLive(cam.id,false);setTimeout(()=>connectCamera(cam),5000);
+        setStreamLive(cam.id,false);retryCamera(cam,pc);
       }
     };
     pc.addTransceiver('video',{direction:'recvonly'});pc.addTransceiver('audio',{direction:'recvonly'});
@@ -176,7 +202,11 @@ async function connectCamera(cam){
     const resp=await fetch(url,{method:'POST',headers:{'Content-Type':'application/sdp'},body:pc.localDescription.sdp});
     if(!resp.ok)throw new Error('WHEP '+resp.status);
     await pc.setRemoteDescription({type:'answer',sdp:await resp.text()});
-  }catch(e){setStreamLive(cam.id,false);setTimeout(()=>connectCamera(cam),6000);}
+  }catch(e){
+    setStreamLive(cam.id,false);
+    if(pc&&streamPCs[cam.id]===pc)retryCamera(cam,pc);
+    else if(!pc)setTimeout(()=>connectCamera(cam),6000);   // (no WebRTC at all: as before)
+  }
 }
 
 function setStreamLive(camId,live){

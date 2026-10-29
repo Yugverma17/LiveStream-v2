@@ -342,3 +342,14 @@ def test_on_auto_the_cameras_own_answer_decides_the_thermal_tools(central):
     fn = js[js.index("function showCameraInfo"):js.index("async function onCameraModelChange")]
     assert fn.index("if(chosen!=='auto'&&CAMERA_MODELS[chosen])") < fn.index("else if(detected)") \
         < fn.index("else if(rep.model!==undefined")
+
+
+
+def test_a_restarted_drone_stream_is_reconnected_within_seconds(central):
+    """ZT6 view switches restart the stream: the portal used to wait 5 s, then 6 s per retry."""
+    js = central.http.get("/portal/js/cameras.js").text
+    assert "[1000,2000,4000,6000]" in js and "watchPicture(cam,pc,video)" in js
+    connect = js[js.index("async function connectCamera"):js.index("function setStreamLive")]
+    assert "setTimeout(()=>connectCamera(cam),5000)" not in connect and "retryCamera(cam,pc)" in connect
+    watch = js[js.index("function watchPicture"):js.index("async function connectCamera")]
+    assert "video.currentTime" in watch and "document.hidden" in watch and "streamPCs[cam.id]!==pc" in watch

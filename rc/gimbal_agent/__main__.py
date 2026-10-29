@@ -25,12 +25,14 @@ def main():
 
     log.info("Gimbal agent %s for %s (%s mode)", installed_version(), cfg.camera_id,
              "static" if cfg.static else "discovery")
-    bridge = Bridge(Gimbal(), ServerLink(Discovery(cfg), cfg.camera_id))
+    gimbal = Gimbal()
+    bridge = Bridge(gimbal, ServerLink(Discovery(cfg), cfg.camera_id))
     shipper = remote_log.attach(cfg)
     from .camera_codec import CameraCodec, lower_bitrate
     from .video import VideoSender                    # camera -> server when the control room says so
     video = VideoSender(Discovery(cfg), camera_urls=[cfg.camera_rtsp] if cfg.camera_rtsp else None,
-                        tune_bitrate=lambda: lower_bitrate(CameraCodec())).start()
+                        tune_bitrate=lambda: lower_bitrate(CameraCodec()),
+                        view=lambda: gimbal.view).start()
     try:
         bridge.run(lambda: stop["flag"] or updater.update_available.is_set())
     finally:
