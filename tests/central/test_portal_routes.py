@@ -333,3 +333,12 @@ def test_video_receivers_ask_for_the_smallest_buffer_where_the_browser_can(centr
     fn = js[js.index("function lowLatencyReceiver"):js.index("async function connectCamera")]
     assert "'jitterBufferTarget' in receiver" in fn and "'playoutDelayHint' in receiver" in fn and "try{" in fn
     assert "lowLatencyReceiver(evt.receiver)" in js and "getReceivers().forEach(lowLatencyReceiver)" in js
+
+
+def test_on_auto_the_cameras_own_answer_decides_the_thermal_tools(central):
+    """bard Drone 2: ZT6 picked earlier, then Auto with a ZR10 on board; the readout still said
+    ZT6/thermal. On Auto, the model the camera itself reported wins."""
+    js = central.http.get("/portal/js/gimbal.js").text
+    fn = js[js.index("function showCameraInfo"):js.index("async function onCameraModelChange")]
+    assert fn.index("if(chosen!=='auto'&&CAMERA_MODELS[chosen])") < fn.index("else if(detected)") \
+        < fn.index("else if(rep.model!==undefined")

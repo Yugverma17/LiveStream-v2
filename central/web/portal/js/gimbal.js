@@ -305,7 +305,11 @@ function showCameraInfo(camId,st){
   if(st)camReported[camId]=st;
   const rep=camReported[camId]||{};
   const chosen=chosenModel(camId);
+  // on Auto, what the camera itself says wins: a model picked here earlier (ZT6) could stay in
+  // the readout after switching back to Auto, and put thermal tools up for a ZR10
+  const detected=rep.detected_model&&CAMERA_MODELS[rep.detected_model]?rep.detected_model:null;
   if(chosen!=='auto'&&CAMERA_MODELS[chosen])camInfo[camId]=Object.assign({model:chosen},CAMERA_MODELS[chosen]);
+  else if(detected)camInfo[camId]=Object.assign({model:detected},CAMERA_MODELS[detected]);
   else if(rep.model!==undefined||rep.zoom_max!==undefined)camInfo[camId]={model:rep.model,zoom_max:rep.zoom_max,thermal:!!rep.thermal,
     autofocus:CAMERA_MODELS[rep.model]?CAMERA_MODELS[rep.model].autofocus:true};
   else delete camInfo[camId];

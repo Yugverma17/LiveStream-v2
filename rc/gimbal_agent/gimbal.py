@@ -1,12 +1,16 @@
 """The physical SIYI gimbal, reached over UDP on the drone's local network.
 
-Two sockets, so moving the camera never waits for the camera to answer:
-  * control (`ctl`): speed, centre, angle and zoom, fire-and-forget (a lost speed packet is
-    replaced 0.1 s later). The zoom replies (they carry the zoom reached) are picked up by
-    poll_replies(), which never waits: the control loop calls it every cycle;
-  * queries (`sock`): request/reply for readouts and for the commands whose answer we log
-    (focus, view switch), so "nothing happens" can be told apart from "the gimbal rejected
-    it". Only the camera thread uses it (bridge.CameraWorker): each can take 0.3-2.4 s.
+One socket (one source port: a SIYI camera sends its replies to one place; with a second
+socket for control, nearly every readout reply was lost and the camera looked "not
+answering" every few seconds). Moving the camera still never waits for it:
+  * speed, centre, angle and zoom are sent fire-and-forget (a lost speed packet is replaced
+    0.1 s later); the zoom replies (they carry the zoom reached) are handled when they come;
+  * readouts and the commands whose answer we log (focus, view switch) are request/reply, so
+    "nothing happens" can be told apart from "the gimbal rejected it". Only the camera thread
+    asks them (bridge.CameraWorker): each can take 0.3-2.4 s.
+With start_receiver() one thread reads every reply and hands it to whoever waits for it;
+without it (tests, one thread) a query reads the socket itself and poll_replies() picks up
+the zoom replies without waiting.
 """
 
 import logging
@@ -94,16 +98,16 @@ def _items(j):
 
 
 class Gimbal:
-    """`sock` for queries and `ctl` for control. Given only `sock` (tests), both use it."""
-
     def __init__(self, addr=GIMBAL_ADDR, sock=None, verify_reply_crc=True, link_binder=bind_to_drone_link,
-                 clock=time.time, ctl_sock=None):
+                 clock=time.time):
         self.addr = addr
-        self.ctl = ctl_sock or sock or socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock = sock or socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.settimeout(0.05)
         self._lock = threading.RLock()      # state shared by the control loop and the camera thread
         self._pending = {}                  # cmd id -> (sent at, on reply, on no reply): zoom acks
+        self._waiting = {}                  # cmd id -> [event, reply]: queries waiting (receiver on)
+        self._receiver = None
+        self._receiver_stop = threading.Event()
         self.seq = siyi.Sequencer()
         self.verify_reply_crc = verify_reply_crc
         self.bad_replies = 0                # replies dropped for a bad CRC or shape
@@ -142,33 +146,66 @@ class Gimbal:
         if (self.silent >= SILENT_BEFORE_LINK and not self.on_link and self.link_binder
                 and (self.link_tried_at is None or now - self.link_tried_at >= LINK_RETRY_S)):
             self.link_tried_at = now
-            shared = self.ctl is self.sock
             sock, how = self.link_binder(self.sock)
             if sock is None:
                 log.warning("[LINK] can't tie camera traffic to the drone link: %s", how)
                 return
-            self.sock = self._replace(self.sock, sock, 0.05)
-            if shared:
-                self.ctl = self.sock
-            else:                                   # the control socket goes the same way
-                ctl, ctl_how = self.link_binder(self.ctl)
-                if ctl is None:
-                    log.warning("[LINK] control traffic still on the default network: %s", ctl_how)
-                else:
-                    self.ctl = self._replace(self.ctl, ctl, None)
+            if sock is not self.sock:
+                old, self.sock = self.sock, sock
+                self.sock.settimeout(0.05)
+                try:
+                    old.close()                     # (the receiver moves to the new one)
+                except Exception:                   # only tidying up the old socket
+                    pass
             self.on_link = True
             log.info("[LINK] camera traffic now goes over %s", how)
 
-    @staticmethod
-    def _replace(old, new, timeout):
-        if new is not old:
+    # ---------------------------------------------------------------- receiver thread
+    def start_receiver(self):
+        """Read every reply on a thread of its own, so queries and commands share one socket
+        and nothing but the asking thread ever waits."""
+        if self._receiver is None:
+            self._receiver_stop.clear()
+            self._receiver = threading.Thread(target=self._receive_loop, name="gimbal-receive", daemon=True)
+            self._receiver.start()
+        return self
+
+    def stop_receiver(self):
+        if self._receiver is not None:
+            self._receiver_stop.set()
+            self._receiver.join(1.0)
+            self._receiver = None
+
+    def _receive_loop(self):
+        while not self._receiver_stop.is_set():
+            sock = self.sock
             try:
-                old.close()
-            except Exception:                       # only tidying up the old socket
-                pass
-            if timeout is not None:
-                new.settimeout(timeout)
-        return new
+                raw, _ = sock.recvfrom(256)
+            except socket.timeout:
+                continue
+            except OSError:                         # socket swapped for the drone link, or closed
+                self._receiver_stop.wait(0.05)
+                continue
+            parsed = siyi.parse_packet(raw, self.verify_reply_crc)
+            if parsed is None:
+                self.bad_replies += 1
+                continue
+            try:
+                self._dispatch(*parsed)
+            except Exception:
+                log.exception("[GIMBAL] handling a reply failed")
+
+    def _dispatch(self, cmd_id, data):
+        """A reply came: to the query waiting for it, else to the command expecting it."""
+        with self._lock:
+            waiter = self._waiting.get(cmd_id)
+            entry = None if waiter else self._pending.pop(cmd_id, None)
+        if waiter:
+            waiter[1] = data
+            waiter[0].set()
+        elif entry:
+            self._answered(True)            # as before: a zoom answer counts, its silence doesn't
+            entry[1](data)
 
     # ---------------------------------------------------------------- transport
     def _packet(self, cmd_id, payload):
@@ -177,43 +214,39 @@ class Gimbal:
         return siyi.build_packet(cmd_id, payload, seq)
 
     def _send(self, cmd_id, payload):
-        """Control socket, no waiting."""
+        """No waiting."""
         try:
-            self.ctl.sendto(self._packet(cmd_id, payload), self.addr)
+            self.sock.sendto(self._packet(cmd_id, payload), self.addr)
         except OSError as e:
             log.warning("Gimbal send error: %s", e)
 
     def _send_acked(self, cmd_id, payload, on_reply, on_silence):
-        """Control socket, no waiting: the reply (or its absence) is handled by poll_replies()."""
+        """No waiting: the reply (or its absence) is handled when it comes / by poll_replies()."""
         with self._lock:
             self._pending[cmd_id] = (self.clock(), on_reply, on_silence)
         self._send(cmd_id, payload)
 
     def poll_replies(self, limit=32):
-        """Read whatever replies wait on the control socket, without waiting, and say when an
-        expected one didn't come. Called by the control loop every cycle."""
-        ctl, got = self.ctl, []
-        try:
-            ctl.settimeout(0)
-            for _ in range(limit):
-                raw, _ = ctl.recvfrom(256)
-                parsed = siyi.parse_packet(raw, self.verify_reply_crc)
-                if parsed is None:
-                    self.bad_replies += 1
-                else:
-                    got.append(parsed)
-        except (socket.timeout, OSError):          # (BlockingIOError is an OSError): nothing more
-            pass
-        finally:
-            if ctl is self.sock:                    # one shared socket (tests): back to its query timeout
-                ctl.settimeout(0.05)
+        """Called by the control loop every cycle, never waits. Without the receiver thread:
+        read the replies already there. Either way: say when an expected one didn't come."""
+        if self._receiver is None:
+            got = []
+            try:
+                self.sock.settimeout(0)
+                for _ in range(limit):
+                    raw, _ = self.sock.recvfrom(256)
+                    parsed = siyi.parse_packet(raw, self.verify_reply_crc)
+                    if parsed is None:
+                        self.bad_replies += 1
+                    else:
+                        got.append(parsed)
+            except (socket.timeout, OSError):      # (BlockingIOError is an OSError): nothing more
+                pass
+            finally:
+                self.sock.settimeout(0.05)
+            for cmd_id, data in got:        # (speed acks and the like: nothing to do)
+                self._dispatch(cmd_id, data)
         now = self.clock()
-        for cmd_id, data in got:            # (speed acks and the like: nothing to do)
-            with self._lock:
-                entry = self._pending.pop(cmd_id, None)
-            if entry:
-                self._answered(True)        # as before: a zoom answer counts, its silence doesn't
-                entry[1](data)
         with self._lock:
             late = [k for k, (sent, _, _) in self._pending.items() if now - sent > ACK_WAIT_S]
             late = [self._pending.pop(k) for k in late]
@@ -221,10 +254,13 @@ class Gimbal:
             on_silence()
 
     def _query(self, cmd_id, payload=b"", timeout=0.3, readout=True):
-        """Send and wait for the reply with the same command id; None on timeout. Query socket:
-        the camera thread only.
+        """Send and wait for the reply with the same command id; None on timeout. Only the
+        camera thread asks (one query at a time).
         readout=False: a command that may simply not be acknowledged (focus on a camera
-        without autofocus, zoom/view acks): its silence says nothing about the camera."""
+        without autofocus, zoom/view acks, temperatures on a camera without thermal): its
+        silence says nothing about the camera."""
+        if self._receiver is not None:
+            return self._query_via_receiver(cmd_id, payload, timeout, readout)
         self.sock.settimeout(timeout)
         try:
             self.sock.sendto(self._packet(cmd_id, payload), self.addr)
@@ -238,10 +274,28 @@ class Gimbal:
                 if parsed[0] == cmd_id:
                     self._answered(True)
                     return parsed[1]
+                self._dispatch(*parsed)             # e.g. a zoom answer that came meanwhile
         except (socket.timeout, OSError):
             pass
         finally:
             self.sock.settimeout(0.05)
+        if readout:
+            self._answered(False)
+        return None
+
+    def _query_via_receiver(self, cmd_id, payload, timeout, readout):
+        waiter = [threading.Event(), None]
+        with self._lock:
+            self._waiting[cmd_id] = waiter
+        try:
+            self._send(cmd_id, payload)
+            got = waiter[0].wait(timeout)
+        finally:
+            with self._lock:
+                self._waiting.pop(cmd_id, None)
+        if got:
+            self._answered(True)
+            return waiter[1]
         if readout:
             self._answered(False)
         return None
@@ -292,7 +346,8 @@ class Gimbal:
         y = round(siyi.clamp(float(ny), 0.0, 1.0) * (h - 1))
         r = None
         for _ in range(2):                  # the camera can take a moment: wait longer, ask once more
-            r = siyi.decode_temp_point(self._query(siyi.TEMP_AT_POINT, siyi.temp_point_payload(x, y, 1), timeout=1.2))
+            r = siyi.decode_temp_point(self._query(siyi.TEMP_AT_POINT, siyi.temp_point_payload(x, y, 1), timeout=1.2,
+                                                   readout=False))
             if r:
                 break
         log.info("[THERMAL] point (%s,%s): %s", x, y, f"{r['temp']:.1f} C" if r else "no answer")
@@ -300,7 +355,8 @@ class Gimbal:
 
     def query_scene_temps(self):
         """Hottest and coldest point of the whole thermal picture, or None."""
-        return siyi.decode_temp_full(self._query(siyi.TEMP_FULL_IMAGE, siyi.temp_full_payload(1), timeout=0.6))
+        return siyi.decode_temp_full(self._query(siyi.TEMP_FULL_IMAGE, siyi.temp_full_payload(1), timeout=0.6,
+                                                 readout=False))
 
     def set_image_type(self, name):
         """Main picture: "thermal", "wide" or "split" (ZT6/ZT30)."""

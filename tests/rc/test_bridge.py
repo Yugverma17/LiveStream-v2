@@ -1,4 +1,5 @@
 from rc.gimbal_agent.bridge import POLL_INTERVAL, Bridge
+from rc.gimbal_agent.link import CLEAR
 
 from .fakes import FakeApi, FakeGimbal, FakeLink
 
@@ -104,7 +105,8 @@ def test_readout_runs_at_most_once_a_second():
     b, g, a = make(*[cmd()] * 12, attitude={"yaw": 1.0, "pitch": 2.0, "roll": 0}, zoom=3.0)
     for i in range(12):
         b.step(NOW + i * POLL_INTERVAL)
-    assert a.status == [{"yaw": 1.0, "pitch": 2.0, "zoom": 3.0}] * 2
+    unknown = {k: CLEAR for k in ("model", "zoom_max", "thermal", "detected_model", "scene_max", "scene_min")}
+    assert a.status == [{"yaw": 1.0, "pitch": 2.0, "zoom": 3.0, **unknown}] * 2   # camera model not known yet
 
 
 def test_run_survives_a_failing_cycle_and_always_stops_at_the_end():

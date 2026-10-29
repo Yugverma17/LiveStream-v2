@@ -126,6 +126,8 @@ class Bridge:
     def start(self):
         """Poller and camera threads; the caller then runs control() (see run())."""
         if self.camera is None:
+            if hasattr(self.gimbal, "start_receiver"):
+                self.gimbal.start_receiver()    # one socket, its replies read on their own thread
             self.camera = CameraWorker(self._readout_current, clock=self.clock).start()
             self._poller = threading.Thread(target=self._poll_loop, name="gimbal-poll", daemon=True)
             self._poller.start()
@@ -137,6 +139,8 @@ class Bridge:
             self.camera.stop()
         if self._poller is not None:
             self._poller.join(STOP_JOIN_S)
+        if hasattr(self.gimbal, "stop_receiver"):
+            self.gimbal.stop_receiver()
 
     def wait_for_cmd(self, timeout=POLL_INTERVAL):
         """Until a new command arrives or `timeout` passes (the control loop's pace)."""
@@ -326,7 +330,10 @@ class Bridge:
         # read_zoom: guarded against a camera's impossible readings (ZT6); query_zoom: plain
         zoom = self.gimbal.read_zoom() if hasattr(self.gimbal, "read_zoom") else self.gimbal.query_zoom()
         model = self.gimbal.query_model()               # asked once, then remembered
-        extra = {}
+        # not known (yet): say so, or the server keeps showing the camera reported before (a
+        # ZT6 picked in the portal earlier kept the thermal tools up for a ZR10 on Auto)
+        extra = {"model": CLEAR, "zoom_max": CLEAR, "thermal": CLEAR, "detected_model": CLEAR,
+                 "scene_max": CLEAR, "scene_min": CLEAR}
         if model:
             detected = getattr(self.gimbal, "detected", None)
             view = getattr(self.gimbal, "view", None)
