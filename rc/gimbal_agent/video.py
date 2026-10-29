@@ -358,6 +358,11 @@ class VideoSender:
                 if params and params[0] == "H264":
                     self._codec_tried_at = None         # H.264 flowing: a later H.265 may be fixed at once
                 if params and self.params != params:
+                    if self.params is not None and self.params[0] == params[0]:
+                        # a new picture (ZT6 Thermal / Main / Both): the frames still waiting are of
+                        # the old one; drop them here, so the new picture's first keyframe (usually
+                        # this frame) starts the new stream instead of being thrown away with them
+                        self.queue.restart()
                     self.params = params
                 self.stats["frames_in"] += 1
                 self.queue.put(frame)
@@ -457,6 +462,17 @@ class VideoSender:
                         pub, pub_target = None, None
                     continue
                 params = self.params
+                if pub is not None and sent_params is not None and params != sent_params:
+                    # the camera changed its picture (Main / Thermal / Both, other size): start a
+                    # fresh stream on the server instead of changing it mid-way, with this frame
+                    # if it is the new picture's keyframe (no wait for the next one)
+                    log.info("[VIDEO] camera picture changed (%s %s -> %s %s) - reconnecting",
+                             sent_params[0], _size(sent_params), params[0], _size(params))
+                    pub.close()
+                    pub, pub_target = None, None
+                    if not frame.key:
+                        self.queue.restart()
+                        continue
                 if pub is None:
                     if not params:
                         continue
@@ -484,15 +500,6 @@ class VideoSender:
                         self.queue.restart()
                         continue
                 dts, cts = clock.place(frame.ts_ms)
-                if sent_params is not None and params != sent_params:
-                    # the camera changed its picture (Main / Thermal / Both, other size): start a
-                    # fresh stream on the server instead of changing it mid-way
-                    log.info("[VIDEO] camera picture changed (%s %s -> %s %s) - reconnecting",
-                             sent_params[0], _size(sent_params), params[0], _size(params))
-                    pub.close()
-                    pub, pub_target = None, None
-                    self.queue.restart()
-                    continue
                 try:
                     if sent_params is None:
                         pub.send_sequence_header(params, dts)

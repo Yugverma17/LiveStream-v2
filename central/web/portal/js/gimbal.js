@@ -372,8 +372,10 @@ function showViewState(camId){
   const note=document.getElementById('zoom-view-note');
   if(note)note.style.display=zoomBlocked?'block':'none';
 }
+const VIEW_LABELS={thermal:'Thermal',wide:'Main',split:'Both'};
 async function setThermalView(name){
   if(!currentIP||!currentKey||!selectedCamId){alert('Select a camera first.');return;}
+  if(currentView(selectedCamId)!==name)showSwitching(selectedCamId,VIEW_LABELS[name]||name);   // until the new picture shows
   camView[selectedCamId]=name;
   camViewAt[selectedCamId]=Date.now();
   showCameraInfo(selectedCamId);                 // view buttons, and temperatures only where thermal

@@ -732,3 +732,38 @@ def test_outside_both_view_an_h265_camera_is_still_asked_to_switch():
         v.stop()
     broken = video.VideoSender(d, view=lambda: 1 / 0)                         # a failing view: as if not known
     assert broken._in_both_view() is False
+
+
+
+def test_a_new_picture_starts_with_its_first_keyframe_not_the_next_one():
+    """ZT6 view switch: the frames waiting were of the old picture; dropping them took the new
+    picture's first keyframe along, so the new stream waited a whole keyframe interval more."""
+    SPS2 = bytes.fromhex("6764001facd9405005bb011000000300100000030320f1831960")   # another size
+    first_new_key = []
+
+    class Switching(FakeCam):
+        def read_frame(self):
+            time.sleep(0.01)
+            self.t += 33
+            key = self.t % 330 == 33
+            if self.t > 700 and key and not first_new_key:
+                first_new_key.append(self.t)
+                self.sps = SPS2                        # the camera's new picture starts at a keyframe
+            return rtsp.Frame(self.t, [IDR + str(self.t).encode() if key else P1], key)
+
+    class Recording(FakePub):
+        def send_frame(self, nals, key, ts, cts=0, codec="H264"):
+            super().send_frame(nals, key, ts, cts, codec)
+            self.nals = getattr(self, "nals", []) + [nals]
+
+    Recording.made = FakePub.made = []
+    d = Targets(Server("http://1.1.1.1:5000", "k", "central", A))
+    v = video.VideoSender(d, camera_urls=["rtsp://cam/video1"], rtsp_factory=Switching, rtmp_factory=Recording,
+                          connectors=[None]).start()
+    try:
+        assert wait_for(lambda: len(Recording.made) == 2 and getattr(Recording.made[1], "nals", None))
+        assert Recording.made[1].nals[0] == [IDR + str(first_new_key[0]).encode()]
+        assert Recording.made[1].sent[:3] == [("meta", 1280, 720), ("seq",), ("frame", True)] or \
+            Recording.made[1].sent[1:3] == [("seq",), ("frame", True)]
+    finally:
+        v.stop()

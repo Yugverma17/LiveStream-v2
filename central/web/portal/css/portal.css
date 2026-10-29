@@ -473,6 +473,11 @@ input[type=range]::-moz-range-thumb{width:14px;height:14px;background:var(--g3);
 .video-offline svg{width:30px;height:30px;stroke:var(--dim);fill:none;stroke-width:1.5;margin-bottom:11px;opacity:.6;}
 .video-offline p{font-size:10px;color:var(--dim);font-weight:600;font-family:'JetBrains Mono',monospace;letter-spacing:2px;text-transform:uppercase;}
 .video-offline p.connecting{color:var(--g4);animation:offlinePulse 1.1s ease-in-out infinite;}
+/* switching view (ZT6 Thermal / Main / Both): a loading screen until the new picture moves */
+.video-offline.switching svg{display:none;}
+.video-offline.switching p{font-size:13px;letter-spacing:1px;color:var(--g4);animation:none;}
+.video-offline.switching p::before{content:'';display:block;width:30px;height:30px;margin:0 auto 14px;border:3px solid rgba(255,255,255,.14);border-top-color:var(--g4);border-radius:50%;animation:viewSwitchSpin .9s linear infinite;}
+@keyframes viewSwitchSpin{to{transform:rotate(360deg);}}
 @keyframes offlinePulse{0%,100%{opacity:.4}50%{opacity:1}}
 
 /* CONTROLS */

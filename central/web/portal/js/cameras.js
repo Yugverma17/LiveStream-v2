@@ -170,7 +170,7 @@ async function connectCamera(cam){
   if(recorders[cam.id])stopCamRecord(cam.id);    // save a recording before its stream goes away
   if(streamPCs[cam.id]){try{streamPCs[cam.id].close();}catch(e){}delete streamPCs[cam.id];}
   const offlineText=document.getElementById('offline-text-'+cam.id);
-  if(offlineText){offlineText.textContent='Connecting…';offlineText.classList.add('connecting');}
+  if(offlineText&&!camSwitching[cam.id]){offlineText.textContent='Connecting…';offlineText.classList.add('connecting');}
   let pc=null;
   try{
     pc=new RTCPeerConnection({iceServers:[
@@ -209,13 +209,49 @@ async function connectCamera(cam){
   }
 }
 
+// ── VIEW SWITCH (ZT6 Thermal / Main / Both) ── the camera changes its picture and the drone's
+// stream restarts: "Switching to …" covers the video until the new picture moves, instead of a
+// frozen frame, "offline" and a reconnect that look like a fault
+const SWITCH_SAME_SIZE_MS=5000;  // no restart by then (Main <-> Both): the new picture is showing
+const SWITCH_GIVE_UP_MS=25000;   // the usual offline / reconnect handling takes over
+let camSwitching={};             // camera id -> {since, w, h, pc, last}
+function showSwitching(camId,viewName){
+  const video=document.getElementById('video-'+camId);
+  if(!video)return;
+  const prev=camSwitching[camId];
+  if(prev)clearInterval(prev.timer);
+  const s={since:Date.now(),w:video.videoWidth,h:video.videoHeight,pc:streamPCs[camId],last:video.currentTime};
+  camSwitching[camId]=s;
+  const offline=document.getElementById('offline-'+camId), text=document.getElementById('offline-text-'+camId);
+  if(offline){offline.style.display='flex';offline.classList.add('switching');}
+  if(text){text.textContent='Switching to '+viewName+'…';text.classList.add('connecting');}
+  s.timer=setInterval(()=>{
+    if(camSwitching[camId]!==s){clearInterval(s.timer);return;}
+    const now=video.currentTime, moving=now>0&&now!==s.last;
+    s.last=now;
+    const age=Date.now()-s.since;
+    const restarted=streamPCs[camId]!==s.pc;          // reconnected meanwhile
+    const resized=video.videoWidth!==s.w||video.videoHeight!==s.h;
+    if(age>SWITCH_GIVE_UP_MS||(moving&&(resized||restarted||age>=SWITCH_SAME_SIZE_MS))){
+      clearInterval(s.timer);delete camSwitching[camId];
+      if(offline)offline.classList.remove('switching');
+      setStreamLive(camId,!!streamPCs[camId]&&moving);
+    }
+  },300);
+}
+
 function setStreamLive(camId,live){
   const offline=document.getElementById('offline-'+camId);
   const offlineText=document.getElementById('offline-text-'+camId);
   const health=document.getElementById('card-health-'+camId);
   const listH=document.getElementById('health-'+camId);
-  if(offline)offline.style.display=live?'none':'flex';
-  if(offlineText&&!live){offlineText.textContent='Stream offline';offlineText.classList.remove('connecting');}
+  if(camSwitching[camId]){
+    // switching view: the cover stays (with its text) until the new picture moves
+    if(offline)offline.style.display='flex';
+  }else{
+    if(offline)offline.style.display=live?'none':'flex';
+    if(offlineText&&!live){offlineText.textContent='Stream offline';offlineText.classList.remove('connecting');}
+  }
   if(health)health.className='stream-card-health'+(live?' live':'');
   if(listH)listH.className='cam-health'+(live?' live':'');
   const anyLive=cameras.some(c=>{const o=document.getElementById('offline-'+c.id);return !!o&&o.style.display==='none';});
