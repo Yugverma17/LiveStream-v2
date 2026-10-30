@@ -329,6 +329,21 @@ def test_view_is_passed_to_the_portal_and_temperatures_can_be_cleared(client):
     assert st["view"] == "wide" and st["scene_max"] is None and st["scene_min"] is None
 
 
+def test_end_stops_reach_the_portal_and_expire(client, monkeypatch):
+    post(client, "report_gimbal_status", {"camera_id": "cam_drone", "yaw": 135.0,
+                                          "at_limit": ["right", "nonsense", "down"]})
+    assert get(client, "get_gimbal_status", camera_id="cam_drone").json()["at_limit"] == ["right", "down"]
+    post(client, "report_gimbal_status", {"camera_id": "cam_drone", "zoom": 2.0})     # readout without it
+    st = get(client, "get_gimbal_status", camera_id="cam_drone").json()
+    assert st["at_limit"] == ["right", "down"] and "limit_ts" not in st
+    post(client, "report_gimbal_status", {"camera_id": "cam_drone", "at_limit": []})   # turned away
+    assert get(client, "get_gimbal_status", camera_id="cam_drone").json()["at_limit"] == []
+    post(client, "report_gimbal_status", {"camera_id": "cam_drone", "at_limit": ["left"]})
+    later = time.time() + 6                                  # the MK15 went quiet
+    monkeypatch.setattr(time, "time", lambda: later)
+    assert "at_limit" not in get(client, "get_gimbal_status", camera_id="cam_drone").json()
+
+
 # ---------------------------------------------------------------- long-poll (the remote hears commands at once)
 import threading  # noqa: E402
 import time  # noqa: E402

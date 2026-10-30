@@ -106,7 +106,7 @@ def test_readout_runs_at_most_once_a_second():
     for i in range(12):
         b.step(NOW + i * POLL_INTERVAL)
     unknown = {k: CLEAR for k in ("model", "zoom_max", "thermal", "detected_model", "scene_max", "scene_min")}
-    assert a.status == [{"yaw": 1.0, "pitch": 2.0, "zoom": 3.0, **unknown}] * 2   # camera model not known yet
+    assert a.status == [{"yaw": 1.0, "pitch": 2.0, "zoom": 3.0, "at_limit": [], **unknown}] * 2   # model not known yet
 
 
 def test_run_survives_a_failing_cycle_and_always_stops_at_the_end():
@@ -176,7 +176,7 @@ def test_readout_reports_model_and_thermal_scene_every_second_readout():
     b.step(NOW)
     b.step(NOW + 1.0)
     assert a.status[0] == {"yaw": 1.0, "pitch": 2.0, "zoom": 2.0, "model": "ZT6", "zoom_max": 6.0, "thermal": True,
-                           "detected_model": None, "view": None}
+                           "detected_model": None, "view": None, "at_limit": []}
     assert a.status[1]["scene_max"] == 52.3 and a.status[1]["scene_min"] == 18.1
     zr10 = FakeGimbal(attitude={"yaw": 0, "pitch": 0, "roll": 0}, zoom=1.0, model=("ZR10", 30.0, False))
     a2 = FakeApi([cmd(), cmd()])

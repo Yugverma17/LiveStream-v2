@@ -369,3 +369,14 @@ def test_a_view_switch_shows_a_loading_screen_until_the_new_picture_moves(centra
     live = js[js.index("function setStreamLive"):]
     assert live.index("if(camSwitching[camId])") < live.index("offline.style.display=live?'none':'flex'")
     assert ".video-offline.switching p::before" in central.http.get("/portal/css/portal.css").text
+
+
+def test_end_stops_show_as_a_red_edge_on_that_side_of_the_video(central):
+    """The MK15 reports at_limit (sides the gimbal can't turn further); each drone's video has
+    an edge per side, lit only for the drone being controlled."""
+    js = "".join(central.http.get(f"/portal/js/{n}.js").text for n in ("cameras", "gimbal", "follow"))
+    css = central.http.get("/portal/css/portal.css").text
+    assert 'id="limit-edges-${id}"' in js and "showLimitEdges(selectedCamId,st.at_limit)" in js
+    assert "gimbalStatusWhileMoving(pan,tilt)" in js                 # asked sooner while turning
+    for side in ("left", "right", "up", "down"):
+        assert f".limit-edges.at-{side} .limit-edge.{side}" in css

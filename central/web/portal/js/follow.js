@@ -118,6 +118,7 @@ function gimbalSend(){
     method:'POST',headers:{'Content-Type':'application/json'},
     body:JSON.stringify({camera_id:selectedCamId,pan,tilt,zoom,client:GIMBAL_CLIENT,seq})
   }).then(r=>{if(r.ok&&gimbalSent[seq])gimbalSent[seq].half=(performance.now()-t0)/2;}).catch(()=>{});
+  gimbalStatusWhileMoving(pan,tilt);
 }
 function gimbalPress(dir,btn){
   if(!selectedCamId){alert('Select a camera first.');return;}

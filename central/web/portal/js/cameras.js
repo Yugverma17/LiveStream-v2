@@ -106,6 +106,7 @@ function renderStreamGrid(){
         <div class="detect-overlay" id="detect-overlay-${id}"></div>
         <div class="follow-banner" id="follow-banner-${id}"><div class="fb-dot"></div><span class="fb-label">Following</span><button class="fb-stop" onclick="stopFollow(camOf(this))">Stop</button></div>
         <div class="gimbal-drag-indicator" id="gimbal-drag-${id}"><div class="gimbal-drag-thumb"></div></div>
+        <div class="limit-edges" id="limit-edges-${id}">${LIMIT_SIDES.map(s=>`<div class="limit-edge ${s}"><span>Max ${s}</span></div>`).join('')}</div>
         <div class="video-offline" id="offline-${id}">
           <svg viewBox="0 0 24 24"><path d="M8.1 13.34l2.83-2.83L3.91 3.5 2.5 4.91l5.6 8.43zm9.07-4.21c1.09.73 1.97 1.7 2.57 2.84l-2 2c-.46-.82-1.07-1.53-1.8-2.09l1.23-2.75z"/></svg>
           <p id="offline-text-${id}">Stream offline</p>

@@ -23,6 +23,10 @@ Safety rules, unchanged from the original gimbal_control.py:
     "reset zoom", which used to undo the zoom slider within a second;
   * each one-shot (centre, focus, ...) fires exactly once (the server pops it on read).
 
+End stops: a side the gimbal is pushed towards but doesn't turn any further is reported in
+the readout ("at_limit", see limits.py), and the portal draws a red edge there. While the
+gimbal is pushed, its angle is read every 0.4 s (angle only) to notice that sooner.
+
 Control delay: the remote tells the server, on its next poll, when (server clock) it applied
 the latest command; the portal shows the delay, and the log gets median/p90 every 30 s.
 
@@ -34,6 +38,7 @@ import queue
 import threading
 import time
 
+from .limits import LimitWatch
 from .link import CLEAR
 
 log = logging.getLogger("bridge")
@@ -42,6 +47,7 @@ POLL_INTERVAL = 0.1                     # control cycle; poll pace for servers w
 LONG_POLL_S = 0.8                       # how long the server may hold a poll open
 STALE_TIMEOUT = 1.0
 READOUT_INTERVAL = 1.0
+QUICK_INTERVAL = 0.4                    # angle only, while the gimbal is pushed (end stops)
 SCENE_TEMP_EVERY = 2                    # thermal cameras: hottest/coldest every 2nd readout (2 s)
 DELAY_LOG_EVERY_S = 30.0
 STOP_JOIN_S = 3.0                       # longest wait for a thread when stopping
@@ -98,6 +104,8 @@ class Bridge:
         self.last_pan = self.last_tilt = self.last_zoom = 0
         self.last_readout = 0.0
         self.readouts = 0
+        self.limits = LimitWatch()          # end stops: sides it can't turn any further
+        self.reported_limits = None
         self.speed_since = None             # diagnostics: how long each speed really ran
         self.speed_val = (0, 0)
         self.api = None                     # the server's API that answered last
@@ -120,7 +128,7 @@ class Bridge:
         self.control(now)
         if api and self.camera is None and now - self.last_readout >= READOUT_INTERVAL:
             self.last_readout = now
-            self._readout(api)
+            self._readout(api, now)
 
     # ------------------------------------------------------------------ threads
     def start(self):
@@ -128,7 +136,7 @@ class Bridge:
         if self.camera is None:
             if hasattr(self.gimbal, "start_receiver"):
                 self.gimbal.start_receiver()    # one socket, its replies read on their own thread
-            self.camera = CameraWorker(self._readout_current, clock=self.clock).start()
+            self.camera = CameraWorker(self._camera_tick, interval=QUICK_INTERVAL, clock=self.clock).start()
             self._poller = threading.Thread(target=self._poll_loop, name="gimbal-poll", daemon=True)
             self._poller.start()
         return self
@@ -291,6 +299,7 @@ class Bridge:
             out_pan, out_tilt = 0, 0
 
         self.gimbal.send_speed(out_pan, out_tilt)
+        self.limits.drive(out_pan, out_tilt, now)
         if zoom != self.last_zoom:
             self.gimbal.send_zoom(zoom)
         self._diagnostics(out_pan, out_tilt, manual, now)
@@ -313,6 +322,7 @@ class Bridge:
 
     def _failsafe_stop(self, now):
         """No commands (API unreachable, or no server): stop if we were moving."""
+        self.limits.drive(0, 0, now)
         if self.last_pan or self.last_tilt or self.last_zoom:
             self.gimbal.stop()
             self.last_pan = self.last_tilt = self.last_zoom = 0
@@ -321,12 +331,27 @@ class Bridge:
                 self.speed_since = None
 
     # ------------------------------------------------------------------ camera thread
-    def _readout_current(self):
-        if self.api is not None and self.latest is not None:
-            self._readout(self.api)
+    def _camera_tick(self):
+        """Every QUICK_INTERVAL: the full readout once a second; in between, while the gimbal
+        is pushed, just the angle, reporting only a change in the end stops."""
+        api = self.api
+        if api is None or self.latest is None:
+            return
+        now = self.clock()
+        if now - self.last_readout >= READOUT_INTERVAL:
+            self.last_readout = now
+            self._readout(api, now)
+        elif self.limits.pushing():
+            sides = self.limits.sample(self.gimbal.query_attitude(), now)
+            if sides != self.reported_limits:
+                self.reported_limits = sides
+                api.report_status(at_limit=sides)
 
-    def _readout(self, api):
+    def _readout(self, api, now=None):
+        now = self.clock() if now is None else now
         att = self.gimbal.query_attitude()
+        sides = self.limits.sample(att, now)
+        self.reported_limits = sides
         # read_zoom: guarded against a camera's impossible readings (ZT6); query_zoom: plain
         zoom = self.gimbal.read_zoom() if hasattr(self.gimbal, "read_zoom") else self.gimbal.query_zoom()
         model = self.gimbal.query_model()               # asked once, then remembered
@@ -348,7 +373,7 @@ class Bridge:
                     extra.update(scene_max=scene["max"], scene_min=scene["min"])
         if att or zoom is not None:
             api.report_status(yaw=att["yaw"] if att else None, pitch=att["pitch"] if att else None, zoom=zoom,
-                              **extra)
+                              at_limit=sides, **extra)
 
     def _diagnostics(self, out_pan, out_tilt, manual, now):
         """Ground truth for 'how long did it really turn', at the actuator."""

@@ -23,6 +23,8 @@ from ..deps import DEFAULT_CAM, cam_of, clamp, error, json_body
 IMAGE_TYPES = ("thermal", "wide", "split")      # what the remote maps to SIYI image types
 MAX_WAIT_S = 1.0                                # longest a remote's poll is held open
 RECENT_CMDS = 50                                # commands remembered for the delay readout
+LIMIT_SIDES = ("left", "right", "up", "down")    # end stops the remote reports
+LIMIT_STALE_S = 5.0                             # older than this: not shown any more
 
 
 def build(store, live):
@@ -178,6 +180,11 @@ def build(store, live):
                   "detected_model", "view"):
             if k in data:
                 entry[k] = data[k]
+        # sides the gimbal can't turn any further (the portal draws a red edge there); also
+        # sent on its own, between readouts, while the gimbal is pushed
+        if isinstance(data.get("at_limit"), list):
+            entry["at_limit"] = [s for s in LIMIT_SIDES if s in data["at_limit"]]
+            entry["limit_ts"] = entry["ts"]
         cam = cam_of(data)
         with live.lock:
             live.gimbal_status[cam] = {**live.gimbal_status.get(cam, {}), **entry}
@@ -187,6 +194,9 @@ def build(store, live):
     def get_gimbal_status(camera_id: str = DEFAULT_CAM):
         with live.lock:
             st = dict(live.gimbal_status.get(camera_id, {}))
+            # an MK15 that stopped reporting doesn't leave its red edge up
+            if time.time() - st.pop("limit_ts", 0) > LIMIT_STALE_S:
+                st.pop("at_limit", None)
             if camera_id in live.applied:
                 # the latest command the remote applied: who sent it (client, seq), when this
                 # server got it and when the remote applied it (this server's clock)

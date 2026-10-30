@@ -200,14 +200,17 @@ async function sendGimbalZoomTarget(val){
     });
   }catch(e){}
 }
+let gimbalStatusAt=0;
 async function fetchGimbalStatus(){
   if(!currentIP||!currentKey||!selectedCamId)return;
+  gimbalStatusAt=Date.now();
   try{
     const r=await fetch(edgeUrl(`get_gimbal_status&camera_id=${selectedCamId}`));
     if(!r.ok)return;
     const st=await r.json();
     showCameraInfo(selectedCamId,st);
     showControlDelay(st.control);
+    showLimitEdges(selectedCamId,st.at_limit);
     // a reading above the camera's maximum is not real (a ZT6 has reported 15.4x at 3.5x): skip it
     if(st.zoom!=null&&!gimbalZoomUserActive&&parseFloat(st.zoom)<=zoomMax()+0.05){
       const z=parseFloat(st.zoom);
@@ -215,6 +218,23 @@ async function fetchGimbalStatus(){
       document.getElementById('gimbal-zoom-readout').textContent=z.toFixed(1)+'x';
     }
   }catch(e){}
+}
+
+// ── END STOPS ──
+// The gimbal turns only so far each way (ZR10 135-160° either side, ZT6 270°, pitch 90° down
+// to 25° up). Its MK15 reports the sides it was pushed towards and didn't turn any further
+// (at_limit); a red edge on that side of the video says "this is as far as it goes".
+const LIMIT_SIDES=['left','right','up','down'];
+function showLimitEdges(camId,sides){
+  const at=Array.isArray(sides)?sides:[];
+  document.querySelectorAll('.limit-edges').forEach(box=>{
+    const mine=box.id==='limit-edges-'+camId;
+    LIMIT_SIDES.forEach(s=>box.classList.toggle('at-'+s,mine&&at.indexOf(s)>=0));
+  });
+}
+// while the gimbal is being turned, ask a bit more often, so the edge shows soon after it stops
+function gimbalStatusWhileMoving(pan,tilt){
+  if((pan||tilt)&&Date.now()-gimbalStatusAt>=600)fetchGimbalStatus();
 }
 
 // ── PRESETS ──
