@@ -212,15 +212,28 @@ async function connectCamera(cam){
 // ── VIEW SWITCH (ZT6 Thermal / Main / Both) ── the camera changes its picture and the drone's
 // stream restarts: "Switching to …" covers the video until the new picture moves, instead of a
 // frozen frame, "offline" and a reconnect that look like a fault
-const SWITCH_SAME_SIZE_MS=5000;  // no restart by then (Main <-> Both): the new picture is showing
+// When the cover goes: Thermal (640x512 on a ZT6) <-> Main / Both (1280x720) changes the picture's
+// size, so on the Live stream the cover waits for the new size: the old picture keeps playing for a
+// few seconds, then stops, then the stream restarts (lifting earlier showed Thermal again, then
+// "offline", then Main). Main <-> Both keeps the size and the stream; the AI stream always has one size.
+const SWITCH_SAME_SIZE_MS=3500;  // no size change expected: the camera has switched by then
+const SWITCH_AI_MS=6000;         // AI stream: the worker takes the new picture a little later
+const SWITCH_NO_RESTART_MS=10000;// a size change expected but the stream never stopped: it didn't change
 const SWITCH_GIVE_UP_MS=25000;   // the usual offline / reconnect handling takes over
-let camSwitching={};             // camera id -> {since, w, h, pc, last}
-function showSwitching(camId,viewName){
+let camSwitching={};             // camera id -> {since, w, h, last, stalled, resize}
+function switchResizes(fromView,toView){
+  if(!fromView||!toView)return null;               // not known
+  return (fromView==='thermal')!==(toView==='thermal');
+}
+function showSwitching(camId,viewName,resize){
   const video=document.getElementById('video-'+camId);
   if(!video)return;
   const prev=camSwitching[camId];
   if(prev)clearInterval(prev.timer);
-  const s={since:Date.now(),w:video.videoWidth,h:video.videoHeight,pc:streamPCs[camId],last:video.currentTime};
+  const ai=camStreamType[camId]==='ai';
+  const s={since:Date.now(),w:video.videoWidth,h:video.videoHeight,last:video.currentTime,stalled:false,
+    resize:ai?false:resize};                         // true / false / null (not known)
+  const waitMs=ai?SWITCH_AI_MS:SWITCH_SAME_SIZE_MS;
   camSwitching[camId]=s;
   const offline=document.getElementById('offline-'+camId), text=document.getElementById('offline-text-'+camId);
   if(offline){offline.style.display='flex';offline.classList.add('switching');}
@@ -229,10 +242,13 @@ function showSwitching(camId,viewName){
     if(camSwitching[camId]!==s){clearInterval(s.timer);return;}
     const now=video.currentTime, moving=now>0&&now!==s.last;
     s.last=now;
+    if(!moving)s.stalled=true;                       // the old stream ended (a restart is under way)
     const age=Date.now()-s.since;
-    const restarted=streamPCs[camId]!==s.pc;          // reconnected meanwhile
     const resized=video.videoWidth!==s.w||video.videoHeight!==s.h;
-    if(age>SWITCH_GIVE_UP_MS||(moving&&(resized||restarted||age>=SWITCH_SAME_SIZE_MS))){
+    const ready=s.resize===true?(resized||(age>=SWITCH_NO_RESTART_MS&&!s.stalled))
+      :s.resize===false?(resized||age>=waitMs)
+      :(resized||age>=SWITCH_NO_RESTART_MS);
+    if(age>SWITCH_GIVE_UP_MS||(moving&&ready)){
       clearInterval(s.timer);delete camSwitching[camId];
       if(offline)offline.classList.remove('switching');
       setStreamLive(camId,!!streamPCs[camId]&&moving);

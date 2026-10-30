@@ -359,9 +359,13 @@ def test_a_view_switch_shows_a_loading_screen_until_the_new_picture_moves(centra
     js = central.http.get("/portal/js/cameras.js").text
     gimbal = central.http.get("/portal/js/gimbal.js").text
     view = gimbal[gimbal.index("async function setThermalView"):gimbal.index("function tempMarker")]
-    assert "showSwitching(selectedCamId" in view and "currentView(selectedCamId)!==name" in view
+    assert "showSwitching(selectedCamId" in view and "if(from!==name)" in view
     sw = js[js.index("function showSwitching"):js.index("function setStreamLive")]
-    assert "'Switching to '+viewName" in sw and "resized||restarted" in sw and "SWITCH_GIVE_UP_MS" in sw
+    assert "'Switching to '+viewName" in sw and "SWITCH_GIVE_UP_MS" in sw
+    # Thermal <-> Main/Both: only the new picture size lifts the cover on the Live stream (not a
+    # reconnect, not a few seconds: the old Thermal picture showed again, then "offline")
+    assert "s.resize===true?(resized||(age>=SWITCH_NO_RESTART_MS&&!s.stalled))" in sw and "restarted" not in sw
+    assert "switchResizes(from,name)" in view
     live = js[js.index("function setStreamLive"):]
     assert live.index("if(camSwitching[camId])") < live.index("offline.style.display=live?'none':'flex'")
     assert ".video-offline.switching p::before" in central.http.get("/portal/css/portal.css").text

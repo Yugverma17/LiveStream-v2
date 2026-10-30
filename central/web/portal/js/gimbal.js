@@ -375,7 +375,8 @@ function showViewState(camId){
 const VIEW_LABELS={thermal:'Thermal',wide:'Main',split:'Both'};
 async function setThermalView(name){
   if(!currentIP||!currentKey||!selectedCamId){alert('Select a camera first.');return;}
-  if(currentView(selectedCamId)!==name)showSwitching(selectedCamId,VIEW_LABELS[name]||name);   // until the new picture shows
+  const from=currentView(selectedCamId);
+  if(from!==name)showSwitching(selectedCamId,VIEW_LABELS[name]||name,switchResizes(from,name));   // until the new picture shows
   camView[selectedCamId]=name;
   camViewAt[selectedCamId]=Date.now();
   showCameraInfo(selectedCamId);                 // view buttons, and temperatures only where thermal
