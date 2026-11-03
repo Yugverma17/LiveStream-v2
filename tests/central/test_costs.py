@@ -168,6 +168,7 @@ def test_rate_site_down_keeps_the_last_rate_and_does_not_retry_every_call():
 def room(central):
     central.setup_client(client="bard")
     central.app.state.costs.ce = FakeCE()
+    central.app.state.costs.clock = lambda: NOW     # FakeCE's figures are for October 2026
     return central
 
 

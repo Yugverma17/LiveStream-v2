@@ -87,8 +87,11 @@ def test_code_change_changes_version_and_line_endings_dont(tmp_path):
     shutil.copytree(AGENT_SRC, src, ignore=shutil.ignore_patterns("__pycache__"))
     _, v1 = build_package(str(src))
     p = src / "bridge.py"
-    p.write_bytes(p.read_bytes().replace(b"\n", b"\r\n"))
+    lf = p.read_bytes().replace(b"\r\n", b"\n")                   # this checkout may already be CRLF
+    p.write_bytes(lf.replace(b"\n", b"\r\n"))
     assert build_package(str(src))[1] == v1                       # CRLF from a Windows checkout
+    p.write_bytes(lf)
+    assert build_package(str(src))[1] == v1                       # LF from a Linux checkout
     p.write_bytes(p.read_bytes() + b"\n# change\n")
     assert build_package(str(src))[1] != v1
 
