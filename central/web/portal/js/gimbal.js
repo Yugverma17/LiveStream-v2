@@ -234,7 +234,7 @@ function showLimitEdges(camId,sides){
 }
 // while the gimbal is being turned, ask a bit more often, so the edge shows soon after it stops
 function gimbalStatusWhileMoving(pan,tilt){
-  if((pan||tilt)&&Date.now()-gimbalStatusAt>=600)fetchGimbalStatus();
+  if((pan||tilt)&&Date.now()-gimbalStatusAt>=250)fetchGimbalStatus();
 }
 
 // ── PRESETS ──

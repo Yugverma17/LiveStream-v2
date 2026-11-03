@@ -25,7 +25,7 @@ Safety rules, unchanged from the original gimbal_control.py:
 
 End stops: a side the gimbal is pushed towards but doesn't turn any further is reported in
 the readout ("at_limit", see limits.py), and the portal draws a red edge there. While the
-gimbal is pushed, its angle is read every 0.4 s (angle only) to notice that sooner.
+gimbal is pushed, its angle is read every 0.2 s (angle only) to notice that sooner.
 
 Control delay: the remote tells the server, on its next poll, when (server clock) it applied
 the latest command; the portal shows the delay, and the log gets median/p90 every 30 s.
@@ -47,7 +47,7 @@ POLL_INTERVAL = 0.1                     # control cycle; poll pace for servers w
 LONG_POLL_S = 0.8                       # how long the server may hold a poll open
 STALE_TIMEOUT = 1.0
 READOUT_INTERVAL = 1.0
-QUICK_INTERVAL = 0.4                    # angle only, while the gimbal is pushed (end stops)
+QUICK_INTERVAL = 0.2                    # angle only, while the gimbal is pushed (end stops)
 SCENE_TEMP_EVERY = 2                    # thermal cameras: hottest/coldest every 2nd readout (2 s)
 DELAY_LOG_EVERY_S = 30.0
 STOP_JOIN_S = 3.0                       # longest wait for a thread when stopping
@@ -351,6 +351,8 @@ class Bridge:
         now = self.clock() if now is None else now
         att = self.gimbal.query_attitude()
         sides = self.limits.sample(att, now)
+        if self.reported_limits is not None and sides != self.reported_limits:
+            api.report_status(at_limit=sides)           # now: the queries below can take a while
         self.reported_limits = sides
         # read_zoom: guarded against a camera's impossible readings (ZT6); query_zoom: plain
         zoom = self.gimbal.read_zoom() if hasattr(self.gimbal, "read_zoom") else self.gimbal.query_zoom()

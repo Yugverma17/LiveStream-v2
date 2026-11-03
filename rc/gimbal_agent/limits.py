@@ -10,7 +10,7 @@ goes as soon as the angle moves away.
 
 MIN_SPEED = 15          # slower pushes (small drags, gentle auto-follow) may barely move it
 STILL_DEG = 0.3         # moved less than this while pushed: it's at the end
-STILL_FOR_S = 0.8       # ...for at least this long
+STILL_FOR_S = 0.4       # ...for at least this long
 SETTLE_S = 0.2          # the push needs this long to reach the gimbal and get it going
 LEAVE_DEG = 1.5         # this far from where it stopped: no longer at the end
 KEEP_S = 3.0            # angle readings kept

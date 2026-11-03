@@ -12,7 +12,7 @@ def att(yaw=0.0, pitch=0.0):
     return {"yaw": yaw, "pitch": pitch, "roll": 0}
 
 
-def run(w, readings, pan=0, tilt=0, start=T, every=0.4):
+def run(w, readings, pan=0, tilt=0, start=T, every=0.2):
     """Push from `start`, then take the readings `every` s apart; the last answer."""
     w.drive(pan, tilt, start)
     sides = []
@@ -39,8 +39,8 @@ def test_side_follows_the_push_not_the_angle_sign():
 
 
 def test_too_soon_after_the_push_starts_says_nothing():
-    w = LimitWatch()
-    assert run(w, [att(135), att(135)], pan=60) == []       # 0.8 s: not long enough yet
+    assert run(LimitWatch(), [att(135)] * 2, pan=60) == []          # 0.4 s: not long enough yet
+    assert run(LimitWatch(), [att(135)] * 3, pan=60) == ["right"]   # 0.6 s: settled, then still
 
 
 def test_slow_pushes_are_not_judged():
@@ -81,7 +81,20 @@ def test_bridge_reports_the_end_stop_in_its_readout():
     b = Bridge(g, FakeLink(a))
     for i in range(4):
         b.step(T + i)                       # held right for 3 s, the angle never changes
-    assert [s["at_limit"] for s in a.status] == [[], [], ["right"], ["right"]]
+    assert [s["at_limit"] for s in a.status] == [[], [], ["right"], ["right"], ["right"]]
+
+
+def test_a_new_end_stop_goes_out_before_the_slower_camera_queries():
+    g = FakeGimbal(attitude=att(135), zoom=1.0)
+    a = FakeApi()
+    b = Bridge(g, FakeLink(a))
+    b.reported_limits = []
+    b.limits.drive(60, 0, T)
+    b.limits.sample(att(135), T + 0.5)
+    sent_before_zoom = []
+    g.query_zoom = lambda: sent_before_zoom.extend(a.status) or 1.0
+    b._readout(a, T + 1)
+    assert sent_before_zoom == [{"at_limit": ["right"]}]
 
 
 def test_between_readouts_only_a_change_is_sent_while_pushed():
@@ -94,7 +107,7 @@ def test_between_readouts_only_a_change_is_sent_while_pushed():
     b.limits.drive(60, 0, T)
     b.limits.sample(att(135), T + 0.5)
     for _ in range(3):
-        b._camera_tick()                                    # angle only, every 0.4 s
+        b._camera_tick()                                    # angle only
     assert a.status == [{"at_limit": ["right"]}]            # once, when it changed
     assert len(g.named("query_zoom")) == 0
     b.limits.drive(0, 0, T + 2.0)
