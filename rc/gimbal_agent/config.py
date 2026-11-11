@@ -8,7 +8,8 @@ Static mode (no central yet, or for bench testing): add "api_base" and "api_key"
 send the camera's video also "rtmp_server" (rtmp://<ip>:1935/) and "stream_key".
 
 Optional: "camera_rtsp" when the camera's video is not at one of the usual SIYI addresses
-(see video.py).
+(see video.py); "drone_telemetry" ("host:port") when the drone's telemetry is not at the
+MK15's usual UDP address (see telemetry.py).
 """
 
 import json
@@ -30,6 +31,7 @@ class AgentConfig:
     rtmp_server: Optional[str] = None   # static mode, video
     stream_key: Optional[str] = None    # static mode, video
     camera_rtsp: Optional[str] = None
+    drone_telemetry: Optional[str] = None
     state_dir: str = DEFAULT_DIR
 
     @property
@@ -55,6 +57,7 @@ def load(path=None) -> AgentConfig:
         rtmp_server=d.get("rtmp_server") or None,
         stream_key=d.get("stream_key") or None,
         camera_rtsp=d.get("camera_rtsp") or None,
+        drone_telemetry=d.get("drone_telemetry") or None,
         state_dir=os.path.dirname(os.path.abspath(path)),
     )
     if not cfg.static and not (cfg.central_url and cfg.client and cfg.device_token):

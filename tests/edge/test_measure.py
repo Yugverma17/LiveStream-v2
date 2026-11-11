@@ -1,0 +1,237 @@
+"""Measuring objects without a laser: sizes from the drone's height, the camera's angle and
+the picture (measure.py), and the portal's switch, ruler and box sizes (measure_routes.py)."""
+
+import math
+import warnings
+
+import pytest
+
+warnings.filterwarnings("ignore", category=DeprecationWarning)
+from fastapi.testclient import TestClient  # noqa: E402
+
+from edge.ai_worker.follow import params as follow_params  # noqa: E402
+from edge.control_api import measure  # noqa: E402
+from edge.control_api.app import create_app  # noqa: E402
+from edge.control_api.measure import View, box_size, ground_length, measure_points, upright_height  # noqa: E402
+
+KEY = "test-key"
+H = {"X-Api-Key": KEY}
+CAM = "cam_drone"
+
+
+def project(view, forward, right, down):
+    """Where a point in the world (metres from the camera) shows in the picture: the other
+    way round from measure.py, written separately so the two check each other."""
+    t = math.radians(-view.pitch)
+    along = forward * math.cos(t) + down * math.sin(t)
+    below = -forward * math.sin(t) + down * math.cos(t)
+    half = math.tan(math.radians(view.hfov_1x / 2)) / view.zoom
+    return (0.5 + (right / along) / (2 * half), 0.5 + (below / along) / (2 * half * view.h / view.w))
+
+
+# ---------------------------------------------------------------- the sums
+def test_the_middle_of_the_picture_at_45_degrees_is_as_far_away_as_the_drone_is_high():
+    v = View(height=60, pitch=-45, hfov_1x=71.5)
+    assert v.ground(0.5, 0.5) == pytest.approx((60, 0))
+
+
+def test_straight_down_the_picture_is_as_wide_as_the_field_of_view_says_and_zoom_narrows_it():
+    wide = 2 * 60 * math.tan(math.radians(71.5 / 2))
+    assert ground_length(View(60, -90, 71.5), (0, 0.5), (1, 0.5)) == pytest.approx(wide)
+    assert ground_length(View(60, -90, 71.5, zoom=10), (0, 0.5), (1, 0.5)) == pytest.approx(wide / 10)
+
+
+@pytest.mark.parametrize("height,pitch,zoom,forward,right", [(50, -30, 1, 80, 10), (100, -60, 4, 55, -6),
+                                                             (30, -15, 10, 110, 2)])
+def test_a_length_on_the_ground_and_a_height_come_back_as_they_were_put_in(height, pitch, zoom, forward, right):
+    v = View(height, pitch, 71.5, zoom)
+    a, b = project(v, forward, right, height), project(v, forward + 3.0, right + 4.0, height)
+    assert ground_length(v, a, b) == pytest.approx(5.0)                    # a 3-4-5 triangle
+    top = project(v, forward, right, height - 1.8)                         # 1.8 m above that spot
+    assert upright_height(v, a, top) == pytest.approx(1.8)
+
+
+def test_a_box_gives_how_wide_and_how_tall_and_how_far():
+    v = View(60, -35, 71.5, zoom=3)
+    left, right_, top = project(v, 100, -2.25, 60), project(v, 100, 2.25, 60), project(v, 100, 0, 58.5)
+    size = box_size(v, {"x": left[0], "y": top[1], "w": right_[0] - left[0], "h": left[1] - top[1]})
+    assert size["across"] == pytest.approx(4.5, abs=0.01) and size["tall"] == pytest.approx(1.5, abs=0.01)
+    assert size["dist"] == pytest.approx(100, abs=0.1)
+    assert 0 < size["across_err"] < 1 and 0 < size["tall_err"] < 1
+
+
+def test_too_close_to_the_horizon_nothing_is_measured():
+    v = View(60, 0, 71.5)
+    assert v.ground(0.5, 0.5) is None and v.ground(0.5, 0.1) is None      # level, and above it
+    assert ground_length(v, (0.4, 0.5), (0.6, 0.5)) is None
+    assert measure_points(v, "ground", (0.4, 0.5), (0.6, 0.5)) is None
+    assert v.ground(0.5, 0.95) is not None                                # the bottom looks down enough
+
+
+def test_the_error_grows_with_distance_and_shrinks_with_zoom():
+    def err(pitch, zoom=1):
+        v = View(60, pitch, 71.5, zoom)
+        half = 0.01 * zoom                                 # the same piece of ground, more pixels
+        return measure_points(v, "ground", (0.5 - half, 0.5), (0.5 + half, 0.5))
+    near, far = err(-60), err(-10)
+    assert far["err"] / far["value"] > near["err"] / near["value"]
+    plain, zoomed = err(-45), err(-45, zoom=10)
+    assert zoomed["value"] == pytest.approx(plain["value"], abs=0.01) and zoomed["err"] < plain["err"]
+
+
+def test_the_error_is_the_inputs_being_off_added_up():
+    v = View(60, -90, 71.5)
+    got = measure_points(v, "ground", (0.25, 0.5), (0.75, 0.5))
+    # straight down a length goes with the height and the field of view; the angle hardly counts
+    by_height = got["value"] * measure.HEIGHT_ERR_M / 60
+    by_fov = got["value"] * (math.tan(math.radians(71.5 * 1.05 / 2)) / math.tan(math.radians(71.5 / 2)) - 1)
+    assert got["err"] == pytest.approx(math.hypot(by_height, by_fov), rel=0.05)
+
+
+def test_a_box_cut_off_by_the_edge_of_the_picture_gets_no_size():
+    v = View(60, -45, 71.5)
+    assert box_size(v, {"x": 0.3, "y": 0.3, "w": 0.2, "h": 0.2}) is not None
+    assert box_size(v, {"x": 0.0, "y": 0.3, "w": 0.2, "h": 0.2}) is None
+    assert box_size(v, {"x": 0.3, "y": 0.8, "w": 0.2, "h": 0.2}) is None
+    assert box_size(v, {"x": "?", "y": 0.3, "w": 0.2, "h": 0.2}) is None
+    assert box_size(v, {"x": 0.3, "y": 0.3, "w": 0.2}) is None
+
+
+def test_fields_of_view_are_the_ones_the_ai_worker_follows_with():
+    assert measure.HFOV_1X[("ZR10", None)] == follow_params.CameraOptics().hfov_1x
+    assert measure.HFOV_1X[("ZT6", "wide")] == follow_params.ZT6_NORMAL.hfov_1x
+    assert measure.HFOV_1X[("ZT6", "thermal")] == follow_params.ZT6_THERMAL.hfov_1x
+
+
+# ---------------------------------------------------------------- through the API
+@pytest.fixture
+def client(tmp_path):
+    return TestClient(create_app(KEY, str(tmp_path / "c.db"), mediamtx_api="http://127.0.0.1:1"))
+
+
+def post(c, path, body=None):
+    return c.post(f"/{path}", headers=H, json=dict({"camera_id": CAM}, **(body or {})))
+
+
+def get(c, path):
+    return c.get(f"/{path}", headers=H, params={"camera_id": CAM})
+
+
+def camera(c, **status):
+    post(c, "report_gimbal_status", dict({"yaw": 0, "pitch": -45, "zoom": 1.0, "model": "ZR10"}, **status))
+
+
+def test_measuring_is_off_until_switched_on_and_says_what_it_still_needs(client):
+    assert get(client, "get_measure").json() == {"on": False, "height_source": "manual", "height": None,
+                                                 "ready": False, "reason": "Measuring is off", "using": {},
+                                                 "drone_height": None}
+    post(client, "set_measure", {"on": True})
+    assert get(client, "get_measure").json()["reason"].startswith("Waiting for the camera's angle")
+    camera(client)
+    assert get(client, "get_measure").json()["reason"] == "Type the drone's height above the ground"
+    post(client, "set_measure", {"height": 60})
+    m = get(client, "get_measure").json()
+    assert m["ready"] and m["reason"] is None
+    assert m["using"] == {"height": 60.0, "pitch": -45, "zoom": 1.0, "model": "ZR10", "view": None}
+    assert get(client, "get_config").json()["measure"] == {"on": True, "height_source": "manual", "height": 60.0}
+
+
+def test_bad_settings_are_refused(client):
+    assert post(client, "set_measure", {"height": 0.5}).status_code == 400
+    assert post(client, "set_measure", {"height": 9000}).status_code == 400
+    assert post(client, "set_measure", {"height": "high"}).status_code == 400
+    assert post(client, "set_measure", {"height_source": "guess"}).status_code == 400
+    assert get(client, "get_measure").json()["height"] is None
+
+
+def test_the_ruler_measures_on_the_ground_and_a_height(client):
+    post(client, "set_measure", {"on": True, "height": 60})
+    camera(client)
+    r = post(client, "measure_points", {"kind": "ground", "a": {"x": 0.4, "y": 0.5}, "b": {"x": 0.6, "y": 0.5}}).json()
+    want = 60 / math.sin(math.radians(45)) * 0.2 * 2 * math.tan(math.radians(71.5 / 2))
+    assert r["ok"] and r["value"] == pytest.approx(want, abs=0.01) and 0 < r["err"] < want
+    v = View(60, -45, 71.5)
+    foot, top = project(v, 60, 0, 60), project(v, 60, 0, 58)
+    r = post(client, "measure_points", {"kind": "height", "a": {"x": foot[0], "y": foot[1]},
+                                        "b": {"x": top[0], "y": top[1]}}).json()
+    assert r["ok"] and r["value"] == pytest.approx(2.0, abs=0.01)
+
+
+def test_the_ruler_says_why_when_it_cannot_measure(client):
+    two = {"a": {"x": 0.4, "y": 0.5}, "b": {"x": 0.6, "y": 0.5}}
+    assert post(client, "measure_points", dict(two, kind="ground")).json() == {"ok": False, "reason": "Measuring is off"}
+    post(client, "set_measure", {"on": True, "height": 60})
+    camera(client, pitch=0)
+    assert "horizon" in post(client, "measure_points", dict(two, kind="ground")).json()["reason"]
+    assert post(client, "measure_points", dict(two, kind="area")).status_code == 400
+    assert post(client, "measure_points", {"kind": "ground", "a": {"x": 2, "y": 0}, "b": {"x": 0, "y": 0}}).status_code == 400
+
+
+def test_detection_boxes_get_sizes_only_while_measuring_is_on(client):
+    camera(client)
+    post(client, "push_detections", {"boxes": [{"id": 1, "cls": 0, "label": "person", "x": 0.45, "y": 0.3,
+                                                "w": 0.1, "h": 0.3},
+                                               {"id": 2, "cls": 2, "label": "car", "x": 0.0, "y": 0.3,
+                                                "w": 0.1, "h": 0.3}], "w": 1920, "h": 1080})
+    assert all("size" not in b for b in get(client, "get_detections").json()["boxes"])
+    post(client, "set_measure", {"on": True, "height": 60})
+    boxes = get(client, "get_detections").json()["boxes"]
+    assert set(boxes[0]["size"]) == {"across", "across_err", "tall", "tall_err", "dist"}
+    assert boxes[0]["label"] == "person" and "size" not in boxes[1]        # cut off by the edge
+    post(client, "set_measure", {"on": False})
+    assert all("size" not in b for b in get(client, "get_detections").json()["boxes"])
+
+
+def test_the_remote_is_asked_for_the_drones_height_only_when_measuring_wants_it(client):
+    assert get(client, "get_gimbal_cmd").json()["telemetry"] is False
+    post(client, "set_measure", {"on": True, "height": 60})
+    assert get(client, "get_gimbal_cmd").json()["telemetry"] is False      # typed in: nothing to read
+    post(client, "set_measure", {"height_source": "drone"})
+    assert get(client, "get_gimbal_cmd").json()["telemetry"] is True
+    post(client, "set_measure", {"on": False})
+    assert get(client, "get_gimbal_cmd").json()["telemetry"] is False
+
+
+def test_height_from_the_drone_is_used_while_fresh(client):
+    post(client, "set_measure", {"on": True, "height": 20, "height_source": "drone"})
+    camera(client)
+    assert get(client, "get_measure").json()["reason"] == "No height from the drone yet"
+    camera(client, drone={"height": 61.25, "lat": 21.1, "lon": 72.8, "heading": 273.5, "junk": "x"})
+    m = get(client, "get_measure").json()
+    assert m["ready"] and m["using"]["height"] == 61.2 and m["drone_height"] == 61.25
+    assert get(client, "get_gimbal_status").json()["drone"] == {"height": 61.25, "lat": 21.1, "lon": 72.8,
+                                                                 "heading": 273.5}
+    camera(client, drone=None)                                             # the remote lost it
+    assert get(client, "get_measure").json()["reason"] == "No height from the drone yet"
+    camera(client, drone={"height": 1.0})
+    assert "too low" in get(client, "get_measure").json()["reason"]
+
+
+def test_old_readings_are_not_measured_with(client):
+    post(client, "set_measure", {"on": True, "height_source": "drone"})
+    camera(client, drone={"height": 61.25})
+    live = client.app.state.live
+    with live.lock:
+        live.gimbal_status[CAM]["drone_ts"] -= 60
+    assert get(client, "get_measure").json()["reason"] == "No height from the drone yet"
+    assert "drone" not in get(client, "get_gimbal_status").json()
+    with live.lock:
+        live.gimbal_status[CAM]["ts"] -= 60
+    assert get(client, "get_measure").json()["reason"].startswith("Waiting for the camera's angle")
+
+
+def test_which_camera_and_which_view(client):
+    post(client, "set_measure", {"on": True, "height": 60})
+    camera(client, model=None)
+    assert "Camera model not known" in get(client, "get_measure").json()["reason"]
+    camera(client, model="ZT6", zoom=3.0)
+    assert get(client, "get_measure").json()["reason"] == "Pick the Thermal or Main view first"
+    camera(client, model="ZT6", zoom=3.0, view="split")
+    assert get(client, "get_measure").json()["reason"] == "Switch to Main or Thermal view to measure"
+    camera(client, model="ZT6", zoom=3.0, view="wide")
+    assert get(client, "get_measure").json()["using"]["zoom"] == 3.0
+    camera(client, model="ZT6", zoom=3.0, view="thermal")                  # thermal doesn't zoom
+    assert get(client, "get_measure").json()["using"] == {"height": 60.0, "pitch": -45, "zoom": 1.0,
+                                                          "model": "ZT6", "view": "thermal"}
+    post(client, "set_config", {"camera_model": "ZR10"})                   # picked in the portal: wins
+    assert get(client, "get_measure").json()["using"]["model"] == "ZR10"

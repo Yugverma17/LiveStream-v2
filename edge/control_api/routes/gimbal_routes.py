@@ -19,12 +19,14 @@ import time
 from fastapi import APIRouter, Depends
 
 from ..deps import DEFAULT_CAM, cam_of, clamp, error, json_body
+from .measure_routes import drone_report, wants_telemetry
 
 IMAGE_TYPES = ("thermal", "wide", "split")      # what the remote maps to SIYI image types
 MAX_WAIT_S = 1.0                                # longest a remote's poll is held open
 RECENT_CMDS = 50                                # commands remembered for the delay readout
 LIMIT_SIDES = ("left", "right", "up", "down")    # end stops the remote reports
 LIMIT_STALE_S = 5.0                             # older than this: not shown any more
+DRONE_STALE_S = 5.0                             # the drone's height, read by the remote
 
 
 def build(store, live):
@@ -185,6 +187,10 @@ def build(store, live):
         if isinstance(data.get("at_limit"), list):
             entry["at_limit"] = [s for s in LIMIT_SIDES if s in data["at_limit"]]
             entry["limit_ts"] = entry["ts"]
+        # the drone's height (and position) from its telemetry, while measuring is on
+        if "drone" in data:
+            entry["drone"] = drone_report(data["drone"])
+            entry["drone_ts"] = entry["ts"]
         cam = cam_of(data)
         with live.lock:
             live.gimbal_status[cam] = {**live.gimbal_status.get(cam, {}), **entry}
@@ -197,6 +203,8 @@ def build(store, live):
             # an MK15 that stopped reporting doesn't leave its red edge up
             if time.time() - st.pop("limit_ts", 0) > LIMIT_STALE_S:
                 st.pop("at_limit", None)
+            if time.time() - st.pop("drone_ts", 0) > DRONE_STALE_S:
+                st.pop("drone", None)
             if camera_id in live.applied:
                 # the latest command the remote applied: who sent it (client, seq), when this
                 # server got it and when the remote applied it (this server's clock)
@@ -257,7 +265,10 @@ def build(store, live):
             cmd["now"] = time.time()
             cmd["held"] = cmd["now"] - arrived            # how long the poll was held open here
         # the camera picked in the portal for this drone ("auto" or absent: the remote detects it)
-        cmd["camera_model"] = (store.config(camera_id) or {}).get("camera_model")
+        config = store.config(camera_id) or {}
+        cmd["camera_model"] = config.get("camera_model")
+        # measuring is on and wants the drone's own height: the remote reads its telemetry
+        cmd["telemetry"] = wants_telemetry(config)
         return cmd
 
     return r

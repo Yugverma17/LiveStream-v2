@@ -1,0 +1,75 @@
+# Measuring objects (no laser)
+
+Portal -> Gimbal tab -> **Measure**. A switch per drone, off by default, kept on that drone's
+server. On:
+
+- detected objects show `W` (how wide across the picture) and `H` (how tall), each with `±`;
+- the ruler measures anything else: **Length / width** = tap two points on the ground,
+  **Height** = tap where the object touches the ground, then its top.
+
+## How it works
+
+A point of the picture is a line of sight from the camera. Where that line meets the ground
+gives where the point is. It needs three things:
+
+| Needed | From |
+|---|---|
+| Camera's up/down angle | the gimbal's own readout (already reported by the MK15) |
+| Zoom, camera model, view | same readout; field of view per camera in `edge/control_api/measure.py` |
+| Drone height above the ground | typed in the portal, or read from the drone (below) |
+
+The ground is taken as flat and level with where the drone's height is counted from.
+
+Code: `edge/control_api/measure.py` (the sums), `routes/measure_routes.py` (switch, ruler, box
+sizes), `rc/gimbal_agent/telemetry.py` + `mavlink.py` (drone height), portal `js/measure.js`.
+
+## The ± figure
+
+Each size is worked out again with every input off by what it may be off, and the changes are
+added up. The assumed errors (in `measure.py`, NOT measured on a drone yet):
+
+| Input | Assumed error |
+|---|---|
+| Drone height | ±2 m |
+| Camera angle | ±1° |
+| Field of view (lens) | ±5% (SIYI's figure for the ZR10) |
+| A tapped point / a box edge | ±2 / ±3 pixels |
+
+So a size is about 6-8% off at best; nothing is measured closer than 3° to the horizon.
+Zooming in and looking down steeply make it better; a 2% target needs a laser rangefinder or
+at least a per-camera lens calibration and a height good to a metre.
+
+Known limits:
+
+- A detection box is not the object's outline. `W` is right for something seen side-on or
+  head-on; `H` is right for something upright and thin (a person, a pole) and too big for a
+  long object seen from above (a car's box reaches to its far roof edge). For a vehicle's
+  length, width and height use the ruler.
+- ZT6: Main and Thermal views only (not Both). Its thermal field of view (32.9°) is worked
+  out from the 13 mm lens, not from SIYI's spec. If the Thermal picture has black bars in the
+  stream, sizes there will be wrong: check with something of known size.
+
+## Drone height from the drone ("Read from the drone")
+
+The MK15 hands the drone's telemetry (MAVLink) to apps on it over UDP `192.168.144.12:19856`,
+the same link QGroundControl's "UDP" connection uses. With that option picked and the switch
+on, the Agrocast Remote app sends one heartbeat a second there (as an onboard computer, system
+250, never as a ground station) and reads the drone's position message; it uses the height
+above take-off. Switch off, or "Typed in here": nothing is opened or sent.
+
+**Never run on a real MK15. Before flying with it:**
+
+1. On the ground, props off, QGroundControl open and showing the drone.
+2. Portal: Measure on, "Read from the drone".
+3. QGroundControl must keep showing live telemetry. If it freezes, the link serves one app at
+   a time: switch back to "Typed in here" and don't use this option.
+4. The portal should show "Ready · drone 0.0 m up" or "too low to measure" within a few
+   seconds, and the remote's log `[DRONE] telemetry arriving`.
+
+Another address: `"drone_telemetry": "host:port"` in the remote's `agent.json`.
+
+## First real test
+
+Lay out something of known size (a 5 m tape, a parked car), hover at a known height, and
+compare ruler readings at a few zoom levels and angles with the tape. If they are all off by
+the same percentage, the field of view in `measure.py` needs correcting for that camera.

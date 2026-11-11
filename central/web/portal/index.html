@@ -288,6 +288,33 @@
           <div style="font-size:12px;margin-top:4px;font-family:'JetBrains Mono',monospace;color:var(--g4);" id="thermal-last"></div>
         </div>
 
+        <!-- MEASURE: sizes of things in the picture, per drone, off until switched on -->
+        <div style="font-size:10px;font-weight:700;color:var(--muted);letter-spacing:.5px;text-transform:uppercase;margin:14px 0 8px;">Measure</div>
+        <div class="theme-toggle" onclick="toggleMeasure()">
+          <div class="toggle-track" id="measure-track"></div>
+          <span class="theme-label" id="measure-label">Measure objects</span>
+        </div>
+        <div id="measure-body" style="display:none">
+          <div style="font-size:10px;color:var(--dim);margin:10px 0 4px;">Drone height above the ground</div>
+          <select class="cam-selector" id="measure-source" onchange="onMeasureSource(this.value)" style="margin-bottom:6px;">
+            <option value="manual">Typed in here</option>
+            <option value="drone">Read from the drone (try on the ground first)</option>
+          </select>
+          <div id="measure-height-row" style="display:flex;gap:6px;align-items:center;">
+            <input class="field-input" type="number" id="measure-height" min="2" max="500" step="0.5" placeholder="e.g. 60" onchange="onMeasureHeight(this.value)" style="flex:1;">
+            <span style="font-size:12px;color:var(--dim);">m</span>
+          </div>
+          <div id="measure-drone-note" style="display:none;font-size:10px;color:var(--amber,#f5a623);line-height:1.4;">Not yet tried on a real MK15. First time: on the ground, props off, with QGroundControl open, and check QGroundControl still shows the drone.</div>
+          <div style="font-size:11px;margin-top:8px;font-family:'JetBrains Mono',monospace;line-height:1.4;" id="measure-status"></div>
+          <div style="display:flex;gap:6px;margin-top:8px;" id="measure-tools">
+            <button class="gimbal-zoom-btn" style="flex:1" data-ruler="ground" onclick="startRuler('ground')">Length / width</button>
+            <button class="gimbal-zoom-btn" style="flex:1" data-ruler="height" onclick="startRuler('height')">Height</button>
+          </div>
+          <div style="font-size:10px;color:var(--dim);margin-top:6px;line-height:1.4;" id="measure-hint"></div>
+          <div style="font-size:12px;margin-top:4px;font-family:'JetBrains Mono',monospace;color:var(--g4);" id="measure-last"></div>
+          <div style="font-size:10px;color:var(--dim);margin-top:4px;line-height:1.4;">Zoom in and look down steeply for the best sizes. Flat ground is assumed.</div>
+        </div>
+
         <div style="font-size:10px;font-weight:700;color:var(--muted);letter-spacing:.5px;text-transform:uppercase;margin:14px 0 8px;">Auto-Follow</div>
         <div style="font-size:10px;color:var(--dim);line-height:1.4;">Click a detected object on the video to make the camera follow it. Move the gimbal manually to release.</div>
 
@@ -360,6 +387,7 @@
 <script src="js/config.js"></script>
 <script src="js/gimbal.js"></script>
 <script src="js/follow.js"></script>
+<script src="js/measure.js"></script>
 <script src="js/sessions.js"></script>
 <script src="js/manager.js"></script>
 <script src="js/ui.js"></script>

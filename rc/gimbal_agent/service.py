@@ -27,6 +27,8 @@ from . import config, remote_log
 from .bridge import POLL_INTERVAL, Bridge
 from .discovery import Discovery
 from .link import ServerLink
+from .telemetry import DroneTelemetry
+from .telemetry import address as telemetry_address
 from .updater import UpdateWatcher, installed_version
 
 log = logging.getLogger("service")
@@ -168,7 +170,9 @@ def run(state_dir, should_stop, gimbal=None, http=None, clock=time.time, sleep=N
     updater = UpdateWatcher(cfg.central_url, client=cfg.client, **({"http": http} if http else {}))
     updater.start()
     link = ServerLink(Discovery(cfg, **({"http": http} if http else {})), cfg.camera_id)
-    bridge = Bridge(gimbal, link).start()             # its poller and camera threads
+    # the drone's height, read only while the portal's measuring switch asks for it
+    drone = DroneTelemetry(telemetry_address(cfg.drone_telemetry))
+    bridge = Bridge(gimbal, link, telemetry=drone).start()     # its poller and camera threads
     if video is None:
         from .camera_codec import CameraCodec, lower_bitrate
         from .video import VideoSender

@@ -1,0 +1,176 @@
+"""Measuring objects: the portal's on/off switch and its settings, the ruler, and the sizes
+put on detection boxes. The sums are in measure.py; this gathers what they need.
+
+Off (the default) nothing is measured and the remote is not asked for the drone's height.
+The height above the ground comes from the portal ("manual": typed in) or from the drone's
+own telemetry, read by the remote ("drone": only asked for while measuring is on).
+"""
+
+import math
+import time
+
+from fastapi import APIRouter, Depends
+
+from .. import measure
+from ..deps import DEFAULT_CAM, cam_of, error, json_body
+
+HEIGHT_SOURCES = ("manual", "drone")
+MIN_HEIGHT_M, MAX_HEIGHT_M = 2.0, 500.0
+STALE_S = 5.0                               # camera angle / drone height older than this: not used
+KINDS = ("ground", "height")
+
+
+def settings_of(config):
+    """The measuring settings in a camera's config, with defaults."""
+    m = (config or {}).get("measure") or {}
+    source = m.get("height_source") if m.get("height_source") in HEIGHT_SOURCES else "manual"
+    return {"on": bool(m.get("on")), "height_source": source, "height": m.get("height")}
+
+
+def wants_telemetry(config):
+    """True while the remote should read the drone's height from its telemetry."""
+    s = settings_of(config)
+    return s["on"] and s["height_source"] == "drone"
+
+
+class Measurer:
+    def __init__(self, store, live):
+        self.store, self.live = store, live
+
+    def settings(self, cam):
+        return settings_of(self.store.config(cam))
+
+    def drone_height(self, status, now):
+        """The drone's height from its telemetry, if the remote reported it lately."""
+        drone = status.get("drone")
+        if not isinstance(drone, dict) or now - status.get("drone_ts", 0) > STALE_S:
+            return None
+        return drone.get("height")
+
+    def view(self, cam, frame=None, now=None):
+        """(View, None, what it is built from), or (None, why not, {})."""
+        now = time.time() if now is None else now
+        s = self.settings(cam)
+        if not s["on"]:
+            return None, "Measuring is off", {}
+        with self.live.lock:
+            st = dict(self.live.gimbal_status.get(cam) or {})
+        if st.get("pitch") is None or now - st.get("ts", 0) > STALE_S:
+            return None, "Waiting for the camera's angle (is the remote connected?)", {}
+        chosen = (self.store.config(cam) or {}).get("camera_model")
+        model = chosen if chosen in ("ZR10", "ZT6") else st.get("detected_model") or st.get("model")
+        picture = (st.get("view") or st.get("image_type")) if model == "ZT6" else None
+        if model not in ("ZR10", "ZT6"):
+            return None, "Camera model not known: pick it under 'Camera on this drone'", {}
+        if picture == "split":
+            return None, "Switch to Main or Thermal view to measure", {}
+        hfov = measure.HFOV_1X.get((model, picture))
+        if hfov is None:
+            return None, "Pick the Thermal or Main view first", {}
+        zoom = 1.0 if picture == "thermal" else float(st.get("zoom") or 1.0)
+        height = s["height"] if s["height_source"] == "manual" else self.drone_height(st, now)
+        if height is None:
+            return None, ("Type the drone's height above the ground" if s["height_source"] == "manual"
+                          else "No height from the drone yet"), {}
+        if height < MIN_HEIGHT_M:
+            return None, "The drone is too low to measure (under 2 m)", {}
+        w, h = frame or (1920, 1080)
+        using = {"height": round(float(height), 1), "pitch": st["pitch"], "zoom": zoom, "model": model,
+                 "view": picture}
+        return measure.View(height, st["pitch"], hfov, zoom, w, h), None, using
+
+    def annotate(self, cam, detections):
+        """The detections with a "size" on each box that can be measured (measuring on)."""
+        if not self.settings(cam)["on"]:
+            return detections
+        view, _, _ = self.view(cam, (detections.get("w") or 1920, detections.get("h") or 1080))
+        if view is None:
+            return detections
+        boxes = []
+        for b in detections.get("boxes") or []:
+            size = measure.box_size(view, b) if isinstance(b, dict) else None
+            boxes.append(dict(b, size=size) if size else b)
+        return dict(detections, boxes=boxes)
+
+
+def build(store, live, measurer):
+    r = APIRouter()
+
+    @r.get("/get_measure")
+    def get_measure(camera_id: str = DEFAULT_CAM):
+        now = time.time()
+        view, reason, using = measurer.view(camera_id, now=now)
+        with live.lock:
+            st = dict(live.gimbal_status.get(camera_id) or {})
+        return {**measurer.settings(camera_id), "ready": view is not None, "reason": reason, "using": using,
+                "drone_height": measurer.drone_height(st, now)}
+
+    @r.post("/set_measure")
+    def set_measure(data=Depends(json_body)):
+        data = data or {}
+        cam = cam_of(data)
+        s = measurer.settings(cam)
+        if "on" in data:
+            s["on"] = bool(data["on"])
+        if "height_source" in data:
+            if data["height_source"] not in HEIGHT_SOURCES:
+                error(400, f"height_source: {', '.join(HEIGHT_SOURCES)}")
+            s["height_source"] = data["height_source"]
+        if "height" in data:
+            height = _number(data["height"])
+            if height is None or not MIN_HEIGHT_M <= height <= MAX_HEIGHT_M:
+                error(400, f"height: {MIN_HEIGHT_M:g} to {MAX_HEIGHT_M:g} m")
+            s["height"] = height
+        store.update_config(cam, {"measure": s})
+        live.changed(cam)                       # the remote hears at once whether to read the drone
+        return {"status": "ok", "measure": s}
+
+    @r.post("/measure_points")
+    def measure_points(data=Depends(json_body)):
+        """The ruler: two points of the picture (x, y as 0..1), "ground": both on the ground;
+        "height": a on the ground, b straight above it."""
+        data = data or {}
+        if data.get("kind") not in KINDS:
+            error(400, f"kind: {', '.join(KINDS)}")
+        a, b = _point(data.get("a")), _point(data.get("b"))
+        if a is None or b is None:
+            error(400, "a and b: x and y, 0..1")
+        w, h = _number(data.get("w")), _number(data.get("h"))
+        frame = (w, h) if w and h and w > 0 and h > 0 else None
+        view, reason, using = measurer.view(cam_of(data), frame)
+        if view is None:
+            return {"ok": False, "reason": reason}
+        got = measure.measure_points(view, data["kind"], a, b)
+        if got is None:
+            return {"ok": False, "reason": "Can't measure there: too close to the horizon"
+                    if data["kind"] == "ground" else "Can't measure that: tap the ground first, then the top"}
+        return {"ok": True, "kind": data["kind"], "using": using, **got}
+
+    return r
+
+
+def drone_report(raw):
+    """What the remote says about the drone, cleaned: {"height", and if known "lat", "lon",
+    "heading"}; None when there is no usable height."""
+    if not isinstance(raw, dict) or _number(raw.get("height")) is None:
+        return None
+    out = {"height": _number(raw["height"])}
+    for k in ("lat", "lon", "heading"):
+        if _number(raw.get(k)) is not None:
+            out[k] = _number(raw[k])
+    return out
+
+
+def _number(v):
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+        return None
+    return float(v)
+
+
+def _point(p):
+    if not isinstance(p, dict):
+        return None
+    x, y = _number(p.get("x")), _number(p.get("y"))
+    if x is None or y is None or not (0.0 <= x <= 1.0 and 0.0 <= y <= 1.0):
+        return None
+    return (x, y)

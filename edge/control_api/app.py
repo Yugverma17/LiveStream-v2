@@ -17,7 +17,7 @@ from fastapi.responses import JSONResponse
 from .auth import make_key_check
 from .mediamtx import MediamtxProbe
 from .routes import (cameras_routes, counts_routes, follow_routes, gimbal_routes,
-                     health_routes, settings_routes)
+                     health_routes, measure_routes, settings_routes)
 from .store import LiveState, PersistentStore
 
 log = logging.getLogger("control_api")
@@ -48,7 +48,9 @@ def create_app(api_key, db_path, legacy_json=None, mediamtx_api="http://127.0.0.
     app.include_router(cameras_routes.build(store, live), dependencies=key)
     app.include_router(counts_routes.build(store, live), dependencies=key)
     app.include_router(gimbal_routes.build(store, live), dependencies=key)
-    app.include_router(follow_routes.build(live), dependencies=key)
+    measurer = measure_routes.Measurer(store, live)
+    app.include_router(follow_routes.build(live, measurer.annotate), dependencies=key)
+    app.include_router(measure_routes.build(store, live, measurer), dependencies=key)
     app.include_router(health_routes.build(store, live, probe), dependencies=key)
 
     app.state.store, app.state.live = store, live

@@ -115,7 +115,7 @@ def test_pages_are_served_and_hold_no_secret_or_old_proxy(central):
     page = central.http.get("/portal/")
     assert page.status_code == 200 and "Client ID" in page.text
     scripts = re.findall(r'src="(js/[a-z]+\.js)"', page.text)
-    assert scripts[0] == "js/api.js" and len(scripts) == 10
+    assert scripts[0] == "js/api.js" and len(scripts) == 11
     js = "".join(central.http.get(f"/portal/{s}").text for s in scripts)
     assert "/proxy.php?" not in js and "PASSWORD='" not in js and "apikey=${" not in js
     assert central.http.get("/portal/css/portal.css").status_code == 200
@@ -380,3 +380,24 @@ def test_end_stops_show_as_a_red_edge_on_that_side_of_the_video(central):
     assert "gimbalStatusWhileMoving(pan,tilt)" in js                 # asked sooner while turning
     for side in ("left", "right", "up", "down"):
         assert f".limit-edges.at-{side} .limit-edge.{side}" in css
+
+
+def test_measure_switch_sizes_on_boxes_and_the_ruler(central):
+    """Gimbal tab: a switch per drone, off until pressed. On: sizes on the detection boxes and
+    a ruler whose taps go to it, not to focus or to the boxes."""
+    page = central.http.get("/portal/").text
+    js = "".join(central.http.get(f"/portal/js/{n}.js").text
+                 for n in ("measure", "follow", "gimbal", "cameras", "config"))
+    css = central.http.get("/portal/css/portal.css").text
+    assert 'onclick="toggleMeasure()"' in page and 'id="measure-body" style="display:none"' in page
+    assert "onclick=\"startRuler('ground')\"" in page and "onclick=\"startRuler('height')\"" in page
+    assert "setMeasure({on:!measureOn(selectedCamId)})" in js
+    assert "const size=sizeText(b);" in js and "${esc(b.label)}${size}" in js
+    assert "if(rulerTap(camId,video,tapX,tapY))return;" in js           # before focus
+    assert "overlay.classList.toggle('ruler',!!rulerKind)" in js
+    assert ".detect-overlay.ruler .detect-box{pointer-events:none;}" in css
+    assert "measureInterval=setInterval(fetchMeasure,2000)" in js
+    # the drone's own height is an explicit pick, with its warning
+    assert '<option value="manual">Typed in here</option>' in page and 'id="measure-drone-note"' in page
+    measure = central.http.get("/portal/js/measure.js").text
+    assert "?." not in measure and "??" not in measure                  # the MK15's old browser

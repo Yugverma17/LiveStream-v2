@@ -45,6 +45,9 @@ function onConfigCamChange(){
   showCameraInfo(selectedCamId);
   fetchGimbalPresets();
   fetchGimbalStatus();
+  stopRuler();
+  showMeasure();
+  fetchMeasure();
   followState={following:false,targetId:null};
   updateFollowBanner();
   fetchFollowStatus();

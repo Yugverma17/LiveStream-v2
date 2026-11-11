@@ -452,6 +452,13 @@ input[type=range]::-moz-range-thumb{width:14px;height:14px;background:var(--g3);
   transition:opacity .14s;pointer-events:none;font-family:'JetBrains Mono',monospace;letter-spacing:.6px;text-transform:uppercase;
 }
 .detect-box:hover .detect-label{opacity:1;}
+/* measuring on: the size stays on the box; a ruler picked: taps go through the boxes */
+.detect-box.sized .detect-label{opacity:1;text-transform:none;letter-spacing:.2px;}
+.detect-overlay.ruler .detect-box{pointer-events:none;}
+.ruler-mark{position:absolute;z-index:62;pointer-events:none;}
+.ruler-dot{width:10px;height:10px;margin:-5px 0 0 -5px;border:2px solid #fff;border-radius:50%;background:var(--g3);box-shadow:0 0 6px rgba(0,0,0,.8);}
+.ruler-line{height:2px;margin-top:-1px;background:#fff;box-shadow:0 0 4px rgba(0,0,0,.9);transform-origin:0 50%;}
+.ruler-label{transform:translate(-50%,-150%);background:rgba(0,0,0,.78);color:#fff;font:600 13px 'JetBrains Mono',monospace;padding:3px 7px;border-radius:6px;white-space:nowrap;}
 /* locked target: amber reticle with pulsing corner ticks */
 .detect-box.followed{border-color:var(--amber);border-width:2px;background:rgba(255,179,64,.13);box-shadow:0 0 24px rgba(255,179,64,.5),inset 0 0 20px rgba(255,179,64,.08);animation:lockPulse 1.5s ease-in-out infinite;}
 @keyframes lockPulse{0%,100%{box-shadow:0 0 24px rgba(255,179,64,.5),inset 0 0 20px rgba(255,179,64,.08);}50%{box-shadow:0 0 38px rgba(255,179,64,.75),inset 0 0 26px rgba(255,179,64,.14);}}

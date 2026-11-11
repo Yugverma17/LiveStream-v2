@@ -40,6 +40,7 @@ function renderDetectionOverlay(){
   const vw=currentDetections.w||1920, vh=currentDetections.h||1080;
   const dispW=video.clientWidth, dispH=video.clientHeight;
   if(!dispW||!dispH){overlay.innerHTML='';return;}
+  overlay.classList.toggle('ruler',!!rulerKind);   // a ruler is picked: taps go through the boxes to it
   const scale=Math.min(dispW/vw,dispH/vh);
   const offX=(dispW-vw*scale)/2, offY=(dispH-vh*scale)/2;
   overlay.innerHTML=boxes.map(b=>{
@@ -51,8 +52,9 @@ function renderDetectionOverlay(){
     const h=Number(b.h)*vh*scale;
     if(![id,cls,left,top,w,h].every(Number.isFinite))return '';
     const isFollowed=followState.following&&followState.targetId===id;
-    return `<div class="detect-box ${isFollowed?'followed':''}" style="left:${left}px;top:${top}px;width:${w}px;height:${h}px;" onclick="onDetectBoxClick(${id},${cls})">
-      <span class="detect-label">${esc(b.label)}${isFollowed?' • following':''}</span></div>`;
+    const size=sizeText(b);                         // measuring on: how wide and tall it is
+    return `<div class="detect-box ${isFollowed?'followed':''}${size?' sized':''}" style="left:${left}px;top:${top}px;width:${w}px;height:${h}px;" onclick="onDetectBoxClick(${id},${cls})">
+      <span class="detect-label">${esc(b.label)}${size}${isFollowed?' • following':''}</span></div>`;
   }).join('');
 }
 async function onDetectBoxClick(trackId,classId){

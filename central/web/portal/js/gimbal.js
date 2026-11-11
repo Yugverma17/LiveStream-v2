@@ -128,6 +128,7 @@ function attachGimbalDrag(camId){
     gimbalSend();
     if(gimbalPressed.size===0&&gimbalInterval){clearInterval(gimbalInterval);gimbalInterval=null;}
     if(wasTap){
+      if(rulerTap(camId,video,tapX,tapY))return;                    // a ruler is picked: the tap is its point
       gimbalFocusAt(camId,video,tapX,tapY);                         // focus there, on every camera
       if(tempMode&&camIsThermal(camId)&&viewHasThermal(camId))gimbalMeasureAt(camId,video,tapX,tapY);   // and read its temperature
     }

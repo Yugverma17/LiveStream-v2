@@ -277,6 +277,7 @@ function setStreamLive(camId,live){
 }
 
 let countInterval=null;let sessionInterval=null;let gimbalStatusInterval=null;let detectionsInterval=null;let followStatusInterval=null;
+let measureInterval=null;
 function connectAll(){
   // central knows the server and key; these two only mean "connected" to the code below
   currentIP='central';
@@ -291,11 +292,13 @@ function connectAll(){
   if(gimbalStatusInterval)clearInterval(gimbalStatusInterval);
   if(detectionsInterval)clearInterval(detectionsInterval);
   if(followStatusInterval)clearInterval(followStatusInterval);
+  if(measureInterval)clearInterval(measureInterval);
   countInterval=setInterval(fetchCounts,2000);
   sessionInterval=setInterval(fetchSessions,10000);
   gimbalStatusInterval=setInterval(fetchGimbalStatus,1500);
   detectionsInterval=setInterval(fetchDetections,250);   // clickable box overlay (4Hz)
   followStatusInterval=setInterval(fetchFollowStatus,1500); // keep the "Following" banner in sync
+  measureInterval=setInterval(fetchMeasure,2000);            // the Measure switch and what it's measuring with
   fetchCounts();
   fetchSessions();
   checkSessionStatus();

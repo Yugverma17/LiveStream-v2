@@ -27,6 +27,10 @@ End stops: a side the gimbal is pushed towards but doesn't turn any further is r
 the readout ("at_limit", see limits.py), and the portal draws a red edge there. While the
 gimbal is pushed, its angle is read every 0.2 s (angle only) to notice that sooner.
 
+Measuring: while the portal's measuring switch wants the drone's own height ("telemetry" in
+the server's answer), the drone's telemetry is read (telemetry.py) and its height goes out
+with the readout. Otherwise nothing is opened or sent on the drone's link.
+
 Control delay: the remote tells the server, on its next poll, when (server clock) it applied
 the latest command; the portal shows the delay, and the log gets median/p90 every 30 s.
 
@@ -97,10 +101,11 @@ class CameraWorker:
 
 
 class Bridge:
-    def __init__(self, gimbal, link, clock=time.time):
+    def __init__(self, gimbal, link, clock=time.time, telemetry=None):
         self.gimbal = gimbal
         self.link = link
         self.clock = clock
+        self.telemetry = telemetry          # DroneTelemetry, or None: this remote can't read it
         self.last_pan = self.last_tilt = self.last_zoom = 0
         self.last_readout = 0.0
         self.readouts = 0
@@ -147,6 +152,8 @@ class Bridge:
             self.camera.stop()
         if self._poller is not None:
             self._poller.join(STOP_JOIN_S)
+        if self.telemetry is not None:
+            self.telemetry.want(False)
         if hasattr(self.gimbal, "stop_receiver"):
             self.gimbal.stop_receiver()
 
@@ -214,6 +221,8 @@ class Bridge:
         else:
             server = None                   # older servers: judge on this remote's clock
         self.latest = (cmd, got_at, server)
+        if self.telemetry is not None:
+            self.telemetry.want(cmd.get("telemetry"))       # measuring wants the drone's height
         self._one_shots(cmd, api)
         self.new_cmd.set()
 
@@ -373,6 +382,8 @@ class Bridge:
                 scene = self.gimbal.query_scene_temps()
                 if scene:
                     extra.update(scene_max=scene["max"], scene_min=scene["min"])
+        if self.telemetry is not None and self.telemetry.wanted:
+            extra["drone"] = self.telemetry.latest(now) or CLEAR
         if att or zoom is not None:
             api.report_status(yaw=att["yaw"] if att else None, pitch=att["pitch"] if att else None, zoom=zoom,
                               at_limit=sides, **extra)

@@ -1,0 +1,142 @@
+"""Sizes of things in the picture, without a laser: from how high the drone is, how far down
+the camera looks and how much of the picture the thing covers.
+
+A point of the picture is a line of sight from the camera. Where that line meets the ground
+(taken as flat, `height` below the drone) is where the point is, so:
+
+  * two points on the ground  -> the distance between them (length or width of anything
+                                 lying or standing on the ground);
+  * a point on the ground and one straight above it -> how tall the thing is;
+  * a detection box           -> how wide it is across the picture and how tall, taking its
+                                 bottom edge as where it stands.
+
+The camera's up/down angle is the gimbal's own (it holds the camera level whatever the drone
+does), left/right doesn't matter for a size, and the zoom sets how wide the picture sees.
+
+Every answer comes with an error: the same sum done again with each input off by what it can
+be off (ASSUMED below, not measured on a drone), added up. Looking near the horizon a small
+angle error moves the ground point a long way, so nothing is measured there.
+"""
+
+import math
+
+# Horizontal field of view at 1x, degrees: the same numbers the AI worker follows with
+# (ai_worker/follow/params.py). The ZT6's thermal one is worked out from its 13 mm lens.
+HFOV_1X = {("ZR10", None): 71.5, ("ZT6", "wide"): 84.5, ("ZT6", "thermal"): 32.9}
+
+HEIGHT_ERR_M = 2.0          # drone height above the ground at the object
+PITCH_ERR_DEG = 1.0         # camera's up/down angle
+FOV_ERR = 0.05              # field of view (SIYI gives the ZR10's lens as +-5%)
+TAP_ERR_PX = 2.0            # a point tapped on the video
+BOX_ERR_PX = 3.0            # an edge of a detection box
+MIN_DOWN_DEG = 3.0          # lines of sight flatter than this aren't measured
+EDGE = 0.005                # a box this close to the picture's edge is cut off: no size
+
+
+class View:
+    """What the camera sees: drone height (m), gimbal pitch (degrees, down is negative),
+    field of view at 1x, zoom, and the picture's size in pixels."""
+
+    def __init__(self, height, pitch, hfov_1x, zoom=1.0, w=1920, h=1080):
+        self.height, self.pitch, self.hfov_1x = float(height), float(pitch), float(hfov_1x)
+        self.zoom, self.w, self.h = max(1.0, float(zoom or 1.0)), float(w), float(h)
+
+    def changed(self, **kw):
+        new = View(self.height, self.pitch, self.hfov_1x, self.zoom, self.w, self.h)
+        for k, v in kw.items():
+            setattr(new, k, v)
+        return new
+
+    def ray(self, nx, ny):
+        """Line of sight of a point (0..1 of the picture) as (forward, right, down)."""
+        half = math.tan(math.radians(self.hfov_1x / 2.0)) / self.zoom
+        a = (nx - 0.5) * 2.0 * half
+        b = (ny - 0.5) * 2.0 * half * self.h / self.w
+        down = math.radians(-self.pitch)
+        return (math.cos(down) - b * math.sin(down), a, math.sin(down) + b * math.cos(down))
+
+    def ground(self, nx, ny):
+        """Where that point is on the ground, (forward, right) in metres from under the
+        drone; None when the line of sight is too flat to say."""
+        f, r, d = self.ray(nx, ny)
+        if d <= 0 or math.degrees(math.asin(d / math.sqrt(f * f + r * r + d * d))) < MIN_DOWN_DEG:
+            return None
+        t = self.height / d
+        return (t * f, t * r)
+
+
+def ground_length(view, a, b):
+    """Metres between two points that are both on the ground."""
+    pa, pb = view.ground(*a), view.ground(*b)
+    if pa is None or pb is None:
+        return None
+    return math.hypot(pa[0] - pb[0], pa[1] - pb[1])
+
+
+def upright_height(view, foot, top):
+    """How tall: `foot` is on the ground, `top` straight above it."""
+    g = view.ground(*foot)
+    if g is None:
+        return None
+    f, r, d = view.ray(*top)
+    flat = math.hypot(f, r)
+    if flat <= 0:
+        return None
+    return view.height - math.hypot(*g) / flat * d
+
+
+def distance(view, point):
+    """Metres along the ground from under the drone to a point on the ground."""
+    g = view.ground(*point)
+    return None if g is None else math.hypot(*g)
+
+
+def with_error(fn, view, points, px_err):
+    """(value, error) of fn(view, *points): the error is what the value changes by with each
+    input off by its assumed error, added up (root of the squares)."""
+    value = fn(view, *points)
+    if value is None:
+        return None
+    tries = [(view.changed(height=view.height + HEIGHT_ERR_M), points),
+             (view.changed(pitch=view.pitch + PITCH_ERR_DEG), points),
+             (view.changed(hfov_1x=view.hfov_1x * (1 + FOV_ERR)), points)]
+    dx, dy = px_err / view.w, px_err / view.h
+    for i, (x, y) in enumerate(points):
+        for moved in ((x + dx, y), (x, y + dy)):
+            tries.append((view, points[:i] + [moved] + points[i + 1:]))
+    total = 0.0
+    for v, pts in tries:
+        other = fn(v, *pts)
+        if other is None:
+            return None                         # on the brink of "too flat": not trusted
+        total += (other - value) ** 2
+    return value, math.sqrt(total)
+
+
+def measure_points(view, kind, a, b):
+    """The ruler: {"value", "err"} in metres for two tapped points, or None."""
+    fn = {"ground": ground_length, "height": upright_height}[kind]
+    got = with_error(fn, view, [tuple(a), tuple(b)], TAP_ERR_PX)
+    if got is None or got[0] <= 0:
+        return None
+    return {"value": round(got[0], 2), "err": round(got[1], 2)}
+
+
+def box_size(view, box):
+    """Size of a detection box (x, y, w, h as 0..1 of the picture, top-left corner):
+    {"across", "tall", their errors, "dist"} in metres, or None (cut off by the picture's
+    edge, or too close to the horizon)."""
+    try:
+        x, y, w, h = (float(box[k]) for k in ("x", "y", "w", "h"))
+    except (KeyError, TypeError, ValueError):
+        return None
+    if w <= 0 or h <= 0 or x < EDGE or y < EDGE or x + w > 1 - EDGE or y + h > 1 - EDGE:
+        return None
+    foot, top = (x + w / 2, y + h), (x + w / 2, y)
+    across = with_error(ground_length, view, [(x, y + h), (x + w, y + h)], BOX_ERR_PX)
+    tall = with_error(upright_height, view, [foot, top], BOX_ERR_PX)
+    dist = distance(view, foot)
+    if across is None or tall is None or dist is None or tall[0] <= 0:
+        return None
+    return {"across": round(across[0], 2), "across_err": round(across[1], 2),
+            "tall": round(tall[0], 2), "tall_err": round(tall[1], 2), "dist": round(dist, 1)}

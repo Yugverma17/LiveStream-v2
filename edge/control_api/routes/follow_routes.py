@@ -24,7 +24,7 @@ def _box_hint(raw):
     return box
 
 
-def build(live):
+def build(live, annotate=None):
     r = APIRouter()
 
     @r.post("/set_follow_target")
@@ -108,6 +108,6 @@ def build(live):
             d = live.detections.get(camera_id)
         if not d or time.time() - d.get("ts", 0) > STALE_DETECTIONS_S:
             return {"boxes": [], "w": 1920, "h": 1080}
-        return d
+        return annotate(camera_id, d) if annotate else d      # sizes, while measuring is on
 
     return r
