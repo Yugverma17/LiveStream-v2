@@ -18,6 +18,7 @@ HEIGHT_SOURCES = ("manual", "drone")
 MIN_HEIGHT_M, MAX_HEIGHT_M = 2.0, 500.0
 STALE_S = 5.0                               # camera angle / drone height older than this: not used
 KINDS = ("ground", "height")
+PROBLEM_MAX = 200                           # the remote's "why no height", at most this long
 
 
 def settings_of(config):
@@ -47,6 +48,13 @@ class Measurer:
             return None
         return drone.get("height")
 
+    def drone_problem(self, status, now):
+        """Why the remote gets no height from the drone, in its words, if it said so lately."""
+        drone = status.get("drone")
+        if not isinstance(drone, dict) or now - status.get("drone_ts", 0) > STALE_S:
+            return None
+        return drone.get("problem")
+
     def view(self, cam, frame=None, now=None):
         """(View, None, what it is built from), or (None, why not, {})."""
         now = time.time() if now is None else now
@@ -70,8 +78,10 @@ class Measurer:
         zoom = 1.0 if picture == "thermal" else float(st.get("zoom") or 1.0)
         height = s["height"] if s["height_source"] == "manual" else self.drone_height(st, now)
         if height is None:
-            return None, ("Type the drone's height above the ground" if s["height_source"] == "manual"
-                          else "No height from the drone yet"), {}
+            if s["height_source"] == "manual":
+                return None, "Type the drone's height above the ground", {}
+            why = self.drone_problem(st, now)       # what the remote sees on the drone's link
+            return None, "No height from the drone yet" + (f": {why}" if why else ""), {}
         if height < MIN_HEIGHT_M:
             return None, "The drone is too low to measure (under 2 m)", {}
         w, h = frame or (1920, 1080)
@@ -151,9 +161,12 @@ def build(store, live, measurer):
 
 def drone_report(raw):
     """What the remote says about the drone, cleaned: {"height", and if known "lat", "lon",
-    "heading"}; None when there is no usable height."""
-    if not isinstance(raw, dict) or _number(raw.get("height")) is None:
+    "heading"}, or {"problem": why it has no height}; None when it says neither."""
+    if not isinstance(raw, dict):
         return None
+    if _number(raw.get("height")) is None:
+        why = raw.get("problem")
+        return {"problem": why[:PROBLEM_MAX]} if isinstance(why, str) and why.strip() else None
     out = {"height": _number(raw["height"])}
     for k in ("lat", "lon", "heading"):
         if _number(raw.get(k)) is not None:

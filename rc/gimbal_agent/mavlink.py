@@ -50,10 +50,13 @@ def position(payload):
 
 class Parser:
     """Bytes in (any chunking), checked packets out: feed() returns [(message id, payload)]
-    for the messages in CRC_EXTRA; everything else is skipped."""
+    for the messages in CRC_EXTRA; everything else is skipped. `seen` counts every packet by
+    message id (the skipped ones too), `damaged` the ones whose checksum was wrong."""
 
     def __init__(self):
         self.buf = b""
+        self.seen = {}
+        self.damaged = 0
 
     def feed(self, data):
         self.buf += bytes(data)
@@ -82,10 +85,13 @@ class Parser:
             crc = struct.unpack("<H", self.buf[header + length:header + length + 2])[0]
             extra = CRC_EXTRA.get(msgid)
             if extra is None:
+                self.seen[msgid] = self.seen.get(msgid, 0) + 1
                 self.buf = self.buf[total:]         # not one we read: step over all of it
                 continue
             if x25(bytes([extra]), x25(self.buf[1:header + length])) != crc:
+                self.damaged += 1
                 self.buf = self.buf[1:]
                 continue
+            self.seen[msgid] = self.seen.get(msgid, 0) + 1
             out.append((msgid, payload))
             self.buf = self.buf[total:]

@@ -68,6 +68,21 @@ above take-off. Switch off, or "Typed in here": nothing is opened or sent.
 
 Another address: `"drone_telemetry": "host:port"` in the remote's `agent.json`.
 
+When no height comes, the portal says why ("No height from the drone yet: ..."), from what
+the remote sees on that link; the remote's log has the detail (`[DRONE] no position: ...`
+with the bytes and message ids that arrived):
+
+| Portal says | Meaning |
+|---|---|
+| nothing arrives on the MK15's data link | SIYI TX app -> Datalink -> Connection is not UDP, or the drone sends no telemetry |
+| data arrives, but it is not the drone's telemetry | something else is on that link |
+| telemetry arrives, but without its position message | the flight controller isn't sending GLOBAL_POSITION_INT on that port |
+
+First try on Drone 2's MK15 (12 Nov 2026): nothing arrived, and QGroundControl on the MK15
+showed "disconnected" too, while SIYI's own FPV app showed the drone's height on its
+"Mavlink OSD". So the flight controller's telemetry does reach the MK15; the FPV app doesn't
+need the UDP datalink, this (like QGroundControl) does. Not yet retried with Connection = UDP.
+
 ## First real test
 
 Lay out something of known size (a 5 m tape, a parked car), hover at a known height, and

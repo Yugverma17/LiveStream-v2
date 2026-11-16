@@ -383,7 +383,9 @@ class Bridge:
                 if scene:
                     extra.update(scene_max=scene["max"], scene_min=scene["min"])
         if self.telemetry is not None and self.telemetry.wanted:
-            extra["drone"] = self.telemetry.latest(now) or CLEAR
+            # its height, or why there is none (shown in the portal), or nothing known yet
+            why = self.telemetry.problem()
+            extra["drone"] = self.telemetry.latest(now) or ({"problem": why} if why else CLEAR)
         if att or zoom is not None:
             api.report_status(yaw=att["yaw"] if att else None, pitch=att["pitch"] if att else None, zoom=zoom,
                               at_limit=sides, **extra)

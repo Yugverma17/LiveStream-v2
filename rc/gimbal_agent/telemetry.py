@@ -9,6 +9,12 @@ is), and reads the position message.
 It runs ONLY while the portal's measuring switch is on with "height from the drone" picked:
 otherwise no socket is open and nothing is sent on the drone's link.
 
+When no position comes, problem() says what does arrive (nothing at all / something that
+isn't MAVLink / MAVLink without the position message): it goes to the portal and the log,
+because on an MK15 that is the only way to tell a setting from a wiring fault. Seen on
+Drone 2's MK15 (Nov 2026): SIYI's own FPV app showed the drone's height on its "Mavlink
+OSD" while nothing arrived here; the FPV app does not need the UDP datalink, this does.
+
 NOT YET TESTED ON A REAL MK15: whether the link serves this app and QGroundControl at the
 same time is not known. First try on the ground, props off, QGroundControl open.
 """
@@ -26,6 +32,12 @@ MK15_DATALINK = ("192.168.144.12", 19856)
 HEARTBEAT_EVERY_S = 1.0
 STALE_S = 3.0                   # a position older than this isn't used
 QUIET_LOG_S = 10.0
+PROBLEM_AFTER_S = 3.0           # this long without a position before saying why
+
+NOTHING = ("nothing arrives on the MK15's data link. On the MK15: SIYI TX app > Datalink > "
+           "Connection must be UDP")
+NOT_MAVLINK = "data arrives on the MK15's data link, but it is not the drone's telemetry (MAVLink)"
+NO_POSITION = "the drone's telemetry arrives, but without its position message"
 
 
 def address(text):
@@ -43,6 +55,7 @@ class DroneTelemetry:
         self.make_socket = make_socket or (lambda: socket.socket(socket.AF_INET, socket.SOCK_DGRAM))
         self.wanted = False
         self._latest = None                 # (position, when)
+        self._problem = None                # why there is no position (text), once known
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._thread = None
@@ -64,6 +77,13 @@ class DroneTelemetry:
             self._stop.set()
             with self._lock:
                 self._latest = None
+                self._problem = None
+
+    def problem(self):
+        """Why no position arrives, in words for the portal; None while one does, or while
+        it is too early to say."""
+        with self._lock:
+            return self._problem
 
     def latest(self, now=None):
         """{"height", "lat", "lon", "heading"} if a position arrived lately, else None."""
@@ -91,6 +111,7 @@ class DroneTelemetry:
     def listen(self, sock, stop):
         parser, seq, last_beat, started = mavlink.Parser(), 0, None, self.clock()
         arriving, last_quiet_log = False, started
+        got_bytes, since = 0, started       # what arrived since the last position (or the start)
         while not stop.is_set():
             now = self.clock()
             if last_beat is None or now - last_beat >= HEARTBEAT_EVERY_S:
@@ -104,6 +125,7 @@ class DroneTelemetry:
                 data, _ = sock.recvfrom(2048)
             except (socket.timeout, OSError):
                 data = b""
+            got_bytes += len(data)
             for msgid, payload in parser.feed(data):
                 if msgid != mavlink.GLOBAL_POSITION_INT:
                     continue
@@ -112,12 +134,21 @@ class DroneTelemetry:
                     continue
                 with self._lock:
                     self._latest = (pos, self.clock())
+                    self._problem = None
+                got_bytes, since, parser.seen = 0, self.clock(), {}
                 if not arriving:
                     arriving = True
                     log.info("[DRONE] telemetry arriving: height %.1f m", pos["height"])
             if self.latest() is None:
                 now = self.clock()
-                if arriving or now - last_quiet_log >= QUIET_LOG_S:
-                    log.warning("[DRONE] no position from the drone (is its telemetry on the MK15's UDP link?)")
-                    last_quiet_log = now
-                arriving = False
+                if now - since >= PROBLEM_AFTER_S:
+                    # a heartbeat (checksum checked) is in every MAVLink stream: without one it's something else
+                    why = (NOTHING if not got_bytes else NO_POSITION if mavlink.HEARTBEAT in parser.seen
+                           else NOT_MAVLINK)
+                    with self._lock:
+                        self._problem = why
+                    if arriving or now - last_quiet_log >= QUIET_LOG_S:
+                        log.warning("[DRONE] no position: %s (%d bytes, message ids %s, %d damaged)", why,
+                                    got_bytes, sorted(parser.seen) or "none", parser.damaged)
+                        last_quiet_log = now
+                    arriving = False

@@ -235,3 +235,17 @@ def test_which_camera_and_which_view(client):
                                                           "model": "ZT6", "view": "thermal"}
     post(client, "set_config", {"camera_model": "ZR10"})                   # picked in the portal: wins
     assert get(client, "get_measure").json()["using"]["model"] == "ZR10"
+
+
+def test_the_remotes_reason_for_no_height_is_shown(client):
+    post(client, "set_measure", {"on": True, "height_source": "drone"})
+    why = "nothing arrives on the MK15's data link. On the MK15: SIYI TX app > Datalink > Connection must be UDP"
+    camera(client, drone={"problem": why})
+    assert get(client, "get_measure").json()["reason"] == "No height from the drone yet: " + why
+    assert get(client, "get_gimbal_status").json()["drone"] == {"problem": why}
+    camera(client, drone={"problem": "x" * 500})
+    assert len(get(client, "get_measure").json()["reason"]) == len("No height from the drone yet: ") + 200
+    camera(client, drone={"problem": 12})                                  # not words: ignored
+    assert get(client, "get_measure").json()["reason"] == "No height from the drone yet"
+    camera(client, drone={"height": 61.25, "problem": why})                # a height wins
+    assert get(client, "get_measure").json()["ready"]

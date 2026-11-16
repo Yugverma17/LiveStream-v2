@@ -6,6 +6,7 @@ import threading
 from rc.gimbal_agent import mavlink
 from rc.gimbal_agent.bridge import Bridge
 from rc.gimbal_agent.link import CLEAR
+from rc.gimbal_agent import telemetry
 from rc.gimbal_agent.telemetry import MK15_DATALINK, DroneTelemetry, address
 
 from .fakes import FakeApi, FakeGimbal, FakeLink
@@ -130,8 +131,8 @@ def test_want_opens_the_link_and_not_wanting_closes_it():
 
 # ---------------------------------------------------------------- in the bridge
 class FakeTelemetry:
-    def __init__(self, pos=None):
-        self.pos, self.wanted, self.asked = pos, False, []
+    def __init__(self, pos=None, why=None):
+        self.pos, self.why, self.wanted, self.asked = pos, why, False, []
 
     def want(self, on):
         self.asked.append(bool(on))
@@ -139,6 +140,9 @@ class FakeTelemetry:
 
     def latest(self, now=None):
         return self.pos
+
+    def problem(self):
+        return self.why
 
 
 def cmd(**kw):
@@ -175,3 +179,50 @@ def test_stopping_the_bridge_stops_reading_the_drone():
     tel.wanted = True
     Bridge(FakeGimbal(), FakeLink(FakeApi()), telemetry=tel).stop_threads()
     assert tel.asked == [False]
+
+
+# ---------------------------------------------------------------- why no height
+def listen_to(replies):
+    """What the reader makes of these datagrams, a second apart."""
+    ticks = iter(range(100000))
+    t = DroneTelemetry(clock=lambda: T + next(ticks) * 0.25)
+    stop = threading.Event()
+    t.listen(FakeSocket(replies, stop), stop)
+    return t
+
+
+def test_nothing_arriving_points_at_the_mk15s_datalink_setting():
+    t = listen_to([b""] * 8)
+    assert t.problem() == telemetry.NOTHING and "Connection must be UDP" in t.problem()
+
+
+def test_too_early_to_say_says_nothing():
+    assert listen_to([b""]).problem() is None
+
+
+def test_something_that_is_not_the_drones_telemetry():
+    assert listen_to([b"\x55\x66\x01\x02hello"] * 8).problem() == telemetry.NOT_MAVLINK
+
+
+def test_telemetry_without_the_position_message():
+    heartbeat = bytes.fromhex("fe0900010100000000000203510403") + b"\x00\x00"
+    body = heartbeat[1:-2]
+    heartbeat = heartbeat[:-2] + mavlink.x25(bytes([50]), mavlink.x25(body)).to_bytes(2, "little")
+    t = listen_to([heartbeat + ATTITUDE_V1] * 8)
+    assert t.problem() == telemetry.NO_POSITION
+
+
+def test_a_position_clears_the_problem_and_switching_off_forgets_it():
+    t = listen_to([b""] * 8 + [POSITION_V1])
+    assert t.problem() is None and t.latest(T)["height"] == 61.25
+    t = listen_to([b""] * 8)
+    t.wanted = True
+    t.want(False)
+    assert t.problem() is None
+
+
+def test_bridge_passes_on_why_there_is_no_height():
+    a = FakeApi([cmd(telemetry=True)])
+    tel = FakeTelemetry(None, why=telemetry.NOTHING)
+    Bridge(FakeGimbal(attitude={"yaw": 0, "pitch": -40, "roll": 0}), FakeLink(a), telemetry=tel).step(T)
+    assert a.status[0]["drone"] == {"problem": telemetry.NOTHING}
