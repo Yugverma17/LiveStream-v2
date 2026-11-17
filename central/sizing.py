@@ -21,6 +21,20 @@ def sizes_for(role):
     return list(SIZES.get(role, []))
 
 
+# AWS also limits how many vCPUs of a kind an account may run at once (a "quota", raised on
+# request in Service Quotas). Bardoli's account: 8 for GPU servers, so g4dn.4xlarge (16) is
+# refused with VcpuLimitExceeded however much capacity AWS has.
+VCPUS = {"t3.medium": 2, "t3.large": 2, "t3.xlarge": 4,
+         "g4dn.xlarge": 4, "g4dn.2xlarge": 8, "g4dn.4xlarge": 16, "g5.xlarge": 4, "g5.2xlarge": 8}
+GPU_QUOTA = "L-DB2E81BA"            # Running On-Demand G and VT instances
+STANDARD_QUOTA = "L-1216C47A"       # Running On-Demand Standard (A, C, D, H, I, M, R, T, Z) instances
+
+
+def quota_code(instance_type):
+    """The AWS quota whose vCPU limit this size counts against."""
+    return GPU_QUOTA if (instance_type or "").startswith(("g4dn.", "g5.")) else STANDARD_QUOTA
+
+
 def recommend(plan, cameras):
     """List of {"role", "instance_type", "cameras"}, one per server."""
     table = AI if plan == "ai" else LIVE

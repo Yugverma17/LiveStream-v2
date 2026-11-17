@@ -222,3 +222,80 @@ def test_the_policy_lets_central_resize_only_its_own_servers_to_listed_sizes():
     assert st["Condition"]["StringEquals"] == {"aws:ResourceTag/agrocast-managed": "true"}
     assert sorted(st["Condition"]["StringLike"]["ec2:Attribute/InstanceType"]) == sorted(
         t for sizes in sizing.SIZES.values() for t in sizes)
+
+
+# ---------------------------------------------------------------- the account's vCPU limit
+class FakeQuotas:
+    """Stands in for the Service Quotas client: GPU servers limited to `gpu` vCPUs."""
+
+    def __init__(self, gpu=8, applied=True, denied=False):
+        self.gpu, self.applied, self.denied, self.calls = gpu, applied, denied, 0
+
+    def _err(self, code):
+        from botocore.exceptions import ClientError
+        return ClientError({"Error": {"Code": code, "Message": code}}, "GetServiceQuota")
+
+    def get_service_quota(self, ServiceCode, QuotaCode):
+        self.calls += 1
+        if self.denied:
+            raise self._err("AccessDeniedException")
+        if not self.applied:
+            raise self._err("NoSuchResourceException")
+        return {"Quota": {"Value": float(self.gpu)}}
+
+    def get_aws_default_service_quota(self, ServiceCode, QuotaCode):
+        return {"Quota": {"Value": float(self.gpu)}}
+
+
+def test_sizes_over_the_accounts_vcpu_limit_are_known_and_refused(central):
+    central.fleet.quotas = FakeQuotas(gpu=8)
+    sid = stopped_ai_server(central)
+    srv = central.http.get("/admin/api/clients/acme", headers=H).json()["client"]["servers"][0]
+    assert srv["vcpu_limit"] == 8 and srv["vcpus"]["g4dn.4xlarge"] == 16 and srv["vcpus"]["g4dn.2xlarge"] == 8
+    r = central.post(f"/admin/api/servers/{sid}/size", {"instance_type": "g4dn.4xlarge"})
+    assert r.status_code == 400 and "needs 16 vCPUs" in r.json()["error"] and "only 8" in r.json()["error"]
+    assert instance_type(central, sid) == "g4dn.xlarge"
+    assert central.post(f"/admin/api/servers/{sid}/size", {"instance_type": "g5.xlarge"}).status_code == 200
+
+
+def test_the_limit_is_asked_rarely_falls_back_to_the_default_and_unknown_is_allowed(central):
+    from central import sizing
+    q = FakeQuotas(gpu=16, applied=False)
+    central.fleet.quotas = q
+    assert central.fleet.vcpu_limit(sizing.GPU_QUOTA) == 16          # never raised: AWS's default
+    central.fleet.vcpu_limit(sizing.GPU_QUOTA)
+    assert q.calls == 1                                              # remembered for a while
+    central.fleet.quotas, central.fleet._limits = FakeQuotas(denied=True), {}
+    assert central.fleet.vcpu_limit(sizing.GPU_QUOTA) is None       # no permission: unknown
+    sid = stopped_ai_server(central)
+    assert central.post(f"/admin/api/servers/{sid}/size", {"instance_type": "g4dn.4xlarge"}).status_code == 200
+
+
+def test_going_back_to_the_usual_size_is_never_blocked(central):
+    sid = stopped_ai_server(central)
+    central.post(f"/admin/api/servers/{sid}/size", {"instance_type": "g4dn.4xlarge"})
+    central.fleet.quotas = FakeQuotas(gpu=8)
+    assert central.post(f"/admin/api/servers/{sid}/size", {"usual": True}).status_code == 200
+    assert instance_type(central, sid) == "g4dn.xlarge"
+
+
+def test_the_vcpu_limit_error_at_start_says_what_to_do(central, monkeypatch):
+    from central.cloud import CloudError
+    sid = stopped_ai_server(central)
+    central.post(f"/admin/api/servers/{sid}/size", {"instance_type": "g4dn.4xlarge"})
+
+    def over(iid):
+        raise CloudError(f"start {iid}: An error occurred (VcpuLimitExceeded) when calling the StartInstances "
+                         "operation: You have requested more vCPU capacity than your current vCPU limit of 8 "
+                         "allows for the instance bucket that the specified instance type belongs to.")
+    monkeypatch.setattr(central.fleet, "start", over)
+    err = central.post(f"/admin/api/servers/{sid}/start").json()["error"]
+    assert "g4dn.4xlarge (16 vCPUs)" in err and "only 8 vCPUs" in err and "Service Quotas" in err
+
+
+def test_the_policy_may_read_the_limits():
+    import json
+    import os
+    policy = json.load(open(os.path.join(os.path.dirname(__file__), "..", "..", "central", "iam-policy.json")))
+    st = next(s for s in policy["Statement"] if s["Sid"] == "ReadServerLimits")
+    assert set(st["Action"]) == {"servicequotas:GetServiceQuota", "servicequotas:GetAWSDefaultServiceQuota"}

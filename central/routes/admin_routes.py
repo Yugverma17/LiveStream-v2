@@ -28,6 +28,8 @@ the audit log (who, what, when).
   POST /admin/api/clients/{id}/code/{edge|agent}/use   {version | null}
 """
 
+import re
+
 from fastapi import APIRouter, Depends, Request, Response
 
 from .. import client_passwords, security, sizing
@@ -275,6 +277,16 @@ def build(registry, fleet, secrets, status, releases, edge_releases, ops, signer
         try:
             getattr(fleet, action)(server["instance_id"])
         except CloudError as e:
+            if "VcpuLimitExceeded" in str(e):
+                # this AWS account may run fewer vCPUs of this kind at once than the size needs
+                limit = re.search(r"vCPU limit of (\d+)", str(e))
+                need = sizing.VCPUS.get(server["instance_type"])
+                error(503, f"AWS won't start {server['instance_type'] or 'this size'}"
+                           + (f" ({need} vCPUs)" if need else "") + ": this AWS account may run only "
+                           + (f"{limit.group(1)} vCPUs" if limit else "a limited number of vCPUs")
+                           + " of these servers at once. Press Size and pick one within the limit, or ask AWS "
+                             "for more: AWS Console > Service Quotas > Amazon EC2 > \"Running On-Demand G and VT "
+                             "instances\" > Request increase.")
             if "InsufficientInstanceCapacity" in str(e):
                 # AWS has none of this size left in the server's zone (often, for GPU servers)
                 error(503, f"AWS has no spare {server['instance_type'] or 'servers of this size'} in this "
@@ -309,6 +321,12 @@ def build(registry, fleet, secrets, status, releases, edge_releases, ops, signer
         target = usual if data.get("usual") else str(data.get("instance_type", ""))
         if target not in sizing.sizes_for(server["role"]):
             error(400, f"size must be one of {', '.join(sizing.sizes_for(server['role']))}")
+        limit, need = fleet.vcpu_limit(sizing.quota_code(target)), sizing.VCPUS.get(target)
+        if limit is not None and need and need > limit and not data.get("usual"):
+            # AWS would take the new size, then refuse to start it: don't leave it stuck there
+            error(400, f"{target} needs {need} vCPUs, but this AWS account may run only {limit} of these at "
+                       "once: AWS would refuse to start it. Ask AWS for more first (Service Quotas > Amazon EC2 "
+                       "> \"Running On-Demand G and VT instances\").")
         if target != current:
             with user_errors():
                 fleet.resize(server["instance_id"], target)

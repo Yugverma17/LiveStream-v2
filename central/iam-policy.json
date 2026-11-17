@@ -56,6 +56,15 @@
       }
     },
     {
+      "Sid": "ReadServerLimits",
+      "Effect": "Allow",
+      "Action": [
+        "servicequotas:GetServiceQuota",
+        "servicequotas:GetAWSDefaultServiceQuota"
+      ],
+      "Resource": "*"
+    },
+    {
       "Sid": "DeleteOnlyAgrocastServers",
       "Effect": "Allow",
       "Action": "ec2:TerminateInstances",

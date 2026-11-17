@@ -164,6 +164,10 @@ class StatusService:
                              # the size it normally runs at, and the ones it may be switched to
                              "usual_type": s.get("usual_type") or views[s["id"]]["instance_type"],
                              "sizes": sizing.sizes_for(s["role"]),
+                             "vcpus": {t: sizing.VCPUS.get(t) for t in sizing.sizes_for(s["role"])},
+                             # how many of those vCPUs this AWS account may run at once (None: unknown)
+                             "vcpu_limit": self.fleet.vcpu_limit(sizing.quota_code(
+                                 s.get("usual_type") or views[s["id"]]["instance_type"])),
                              **views[s["id"]], "edge": edge.get(s["id"])} for s in mine],
                 "cameras": cams,
                 "devices": self.registry.devices(c["id"]),

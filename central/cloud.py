@@ -41,6 +41,11 @@ def make_clients(region):
             boto3.client("ssm", region_name=region, config=AWS_CONFIG))
 
 
+def make_quotas(region):
+    """Read-only: the account's limits (how many vCPUs of each kind may run at once)."""
+    return boto3.client("service-quotas", region_name=region, config=AWS_CONFIG)
+
+
 def make_cost_explorer():
     """Read-only: the AWS bill (Cost Explorer answers only in us-east-1, for every region)."""
     return boto3.client("ce", region_name="us-east-1", config=AWS_CONFIG)
@@ -60,13 +65,45 @@ def client_tags(client_id, role):
             {"Key": "Name", "Value": f"agrocast-{client_id}-{role}"}]
 
 
+LIMIT_CACHE_S = 600.0                    # an account limit changes only when AWS raises it
+
+
 class Fleet:
-    def __init__(self, ec2, cache_s=5.0, clock=time.time):
+    def __init__(self, ec2, cache_s=5.0, clock=time.time, quotas=None):
         self.ec2 = ec2
         self.cache_s = cache_s
         self.clock = clock
+        self.quotas = quotas             # Service Quotas client, or None: limits unknown
         self._cache = {}                 # instance_id -> (fetched_at, Instance)
+        self._limits = {}                # quota code -> (fetched_at, vCPUs or None)
         self._lock = threading.Lock()
+
+    def vcpu_limit(self, quota_code):
+        """How many vCPUs of this kind the account may run at once; None if not known (no
+        permission to read it, or AWS didn't answer). Asked at most every LIMIT_CACHE_S."""
+        if self.quotas is None or not quota_code:
+            return None
+        now = self.clock()
+        with self._lock:
+            hit = self._limits.get(quota_code)
+        if hit and now - hit[0] < LIMIT_CACHE_S:
+            return hit[1]
+        value = None
+        try:
+            try:
+                value = self.quotas.get_service_quota(ServiceCode="ec2", QuotaCode=quota_code)["Quota"]["Value"]
+            except ClientError as e:
+                if e.response.get("Error", {}).get("Code") != "NoSuchResourceException":
+                    raise
+                # never changed for this account: AWS's default applies
+                value = self.quotas.get_aws_default_service_quota(ServiceCode="ec2",
+                                                                  QuotaCode=quota_code)["Quota"]["Value"]
+        except Exception:                # any trouble: not known (the page must never fail on it)
+            value = None
+        value = int(value) if isinstance(value, (int, float)) else None
+        with self._lock:
+            self._limits[quota_code] = (now, value)
+        return value
 
     def describe(self, instance_ids):
         """{instance_id: Instance} for every id asked for, fetching only stale entries,

@@ -23,7 +23,7 @@ from fastapi.staticfiles import StaticFiles
 
 from . import security
 from .autostop import AutoStop, Ticker
-from .cloud import CloudError, Commands, Fleet, Secrets, make_clients, make_cost_explorer
+from .cloud import CloudError, Commands, Fleet, Secrets, make_clients, make_cost_explorer, make_quotas
 from .costs import Costs
 from .edge_client import EdgeHttp
 from .jobs import Jobs
@@ -64,7 +64,7 @@ def create_app(settings, registry=None, fleet=None, secrets=None, commands=None,
     registry = registry or Registry(settings.db_path, clock=clock)
     if fleet is None or secrets is None or commands is None:
         ec2, ssm = make_clients(settings.region)
-        fleet = fleet or Fleet(ec2, clock=clock)
+        fleet = fleet or Fleet(ec2, clock=clock, quotas=make_quotas(settings.region))
         secrets = secrets or Secrets(ssm)
         commands = commands or Commands(ssm)
     edge = edge or EdgeHttp()

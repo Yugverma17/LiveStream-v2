@@ -666,13 +666,17 @@ function openSize(id) {
   const s = serverById(id);
   if (!s) return;
   const usual = s.usual_type || s.instance_type;
+  const vcpus = s.vcpus || {}, limit = s.vcpu_limit;
+  const over = t => limit != null && vcpus[t] > limit;   // AWS would refuse to start it
   openModal(`Size of ${s.instance_id}`, `
     <p>Now: <b>${esc(s.instance_type || '?')}</b> · usual: <b>${esc(usual || '?')}</b></p>
     <p class="dim">Use this when Start says AWS has no spare servers of this size: pick a bigger one and press Start.
       A bigger size costs more for every hour it runs. After stopping, press <b>Back to usual size</b>.</p>
+    <p class="dim">${limit != null ? `This AWS account may run <b>${limit} vCPUs</b> of these servers at once: bigger sizes are greyed out (AWS Console &gt; Service Quotas to ask for more).`
+      : 'The account\'s vCPU limit could not be read: a size over it is refused by AWS at Start.'}</p>
     <div class="form-grid">
       <label>New size<select id="sz-type">${(s.sizes || []).map(t =>
-        `<option value="${esc(t)}" ${t === s.instance_type ? 'selected' : ''}>${esc(t)}${t === usual ? ' (usual)' : ''}${t.startsWith('g5') ? ' (other GPU, not yet tried)' : ''}</option>`).join('')}</select></label>
+        `<option value="${esc(t)}" ${t === s.instance_type ? 'selected' : ''} ${over(t) && t !== s.instance_type ? 'disabled' : ''}>${esc(t)}${vcpus[t] ? ` · ${vcpus[t]} vCPU` : ''}${t === usual ? ' (usual)' : ''}${over(t) ? ` (over the limit of ${limit})` : ''}${t.startsWith('g5') ? ' (other GPU, not yet tried here)' : ''}</option>`).join('')}</select></label>
       <label class="check"><input type="checkbox" id="sz-usual"> Make this its usual size</label>
     </div><div class="err" id="sz-err"></div>
     <div class="actions">
