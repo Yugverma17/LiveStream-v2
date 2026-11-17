@@ -272,8 +272,15 @@ def build(registry, fleet, secrets, status, releases, edge_releases, ops, signer
         server = registry.server(server_id)
         if not server:
             error(404, "no such server")
-        with user_errors():
+        try:
             getattr(fleet, action)(server["instance_id"])
+        except CloudError as e:
+            if "InsufficientInstanceCapacity" in str(e):
+                # AWS has none of this size left in the server's zone (often, for GPU servers)
+                error(503, f"AWS has no spare {server['instance_type'] or 'servers of this size'} in this "
+                           "server's zone right now. Press Start again in a few minutes, or press Size and "
+                           "start it one size bigger for today (then Back to usual size after stopping).")
+            error(503, f"AWS: {e}")
         registry.log(user, f"{action}_server", server["client_id"], server["instance_id"])
         return {"server_id": server_id, **status.server_view(server)}
 
@@ -284,6 +291,33 @@ def build(registry, fleet, secrets, status, releases, edge_releases, ops, signer
     @r.post("/servers/{server_id}/stop")
     def stop(server_id: int, user=Depends(admin)):
         return server_action(server_id, user, "stop")
+
+    @r.post("/servers/{server_id}/size")
+    def resize(server_id: int, data=Depends(json_object), user=Depends(admin)):
+        """Switch a stopped server to another size ({"instance_type"}), or back to the size it
+        normally runs at ({"usual": true}). {"make_usual": true}: the new size becomes its usual."""
+        server = registry.server(server_id)
+        if not server:
+            error(404, "no such server")
+        view = status.server_view(server)
+        if view["stale"]:
+            error(503, "AWS can't be reached right now: try again in a minute")
+        if view["state"] != "stopped":
+            error(409, "Stop the server first: AWS changes the size of stopped servers only")
+        current = view["instance_type"]
+        usual = server.get("usual_type") or current
+        target = usual if data.get("usual") else str(data.get("instance_type", ""))
+        if target not in sizing.sizes_for(server["role"]):
+            error(400, f"size must be one of {', '.join(sizing.sizes_for(server['role']))}")
+        if target != current:
+            with user_errors():
+                fleet.resize(server["instance_id"], target)
+        if data.get("make_usual"):
+            usual = target
+        registry.record_size(server_id, target, usual)
+        registry.log(user, "resize_server", server["client_id"], f"{server['instance_id']} {current} -> {target}"
+                     + (" (usual)" if target == usual else f" (usual {usual})"))
+        return {"server_id": server_id, "usual_type": usual, **status.server_view(registry.server(server_id))}
 
     # ---------------------------------------------------------------- agent releases
     @r.get("/agent/releases")

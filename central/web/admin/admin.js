@@ -296,8 +296,11 @@ function serverRow(c, s) {
     ? `<span class="${s.deployed_version !== inUse ? 'warn' : ''}" title="deployed ${esc(when(s.deployed_at))}">${esc(s.deployed_version)}${s.deployed_version !== inUse ? ' (not the latest for this client)' : ''}</span>`
     : '<span class="dim">not deployed</span>';
   const running = s.state === 'running', stopped = s.state === 'stopped';
+  // switched to another size for the day (AWS had none of its usual one): say so, it costs more
+  const offSize = s.usual_type && s.instance_type && s.usual_type !== s.instance_type;
   return `<tr>
-    <td><div>${esc(s.instance_id)}</div><div class="dim small">${esc(s.instance_type || '')} · ${esc(s.role)}</div></td>
+    <td><div>${esc(s.instance_id)}</div><div class="dim small">${esc(s.instance_type || '')} · ${esc(s.role)}</div>
+      ${offSize ? `<div class="small warn">not its usual size (${esc(s.usual_type)})</div>` : ''}</td>
     <td><span class="state ${esc(s.state)}">${esc(s.state)}</span>${s.stale ? '<div class="stale">last known</div>' : ''}</td>
     <td>${s.ip ? `${esc(s.ip)} <button class="btn small ghost" onclick="copy('${esc(s.ip)}')">copy</button>` : '<span class="dim">-</span>'}</td>
     <td>${ipSync(s)}</td>
@@ -308,6 +311,8 @@ function serverRow(c, s) {
       <button class="btn small danger" ${running ? '' : 'disabled'} onclick="confirmStop(${s.id},'${esc(s.instance_id)}')">Stop</button>
       <button class="btn small" ${running ? '' : 'disabled'} onclick="deployServer(${s.id})">Deploy</button>
       <button class="btn small" ${running ? '' : 'disabled'} onclick="openLogs(${s.id})">Logs</button>
+      <button class="btn small" ${stopped ? '' : 'disabled'} title="${stopped ? 'Change the server size' : 'Stop the server to change its size'}" onclick="openSize(${s.id})">Size</button>
+      ${offSize && stopped ? `<button class="btn small" onclick="sizeBack(${s.id})">Back to usual size</button>` : ''}
     </div></td>
   </tr>`;
 }
@@ -650,6 +655,42 @@ async function addServer(cid) {
       {servers: [{instance_type: $('as-type').value, role: $('as-role').value, cameras: +$('as-cams').value || 1}]});
     closeModal(); toast('Creating. Follow it under Jobs.'); refresh();
   } catch (e) { $('as-err').textContent = e.message; }
+}
+
+// ------------------------------------------------------------------ server size
+// When AWS has none of a server's usual size left in its zone, Start fails ("no spare ...").
+// Switch the stopped server to a bigger size for the day, start it, and afterwards (stopped
+// again) go back to its usual size. Same disk and everything on it; only the machine changes.
+function serverById(id) { return (PAGE.servers || []).find(s => s.id === id); }
+function openSize(id) {
+  const s = serverById(id);
+  if (!s) return;
+  const usual = s.usual_type || s.instance_type;
+  openModal(`Size of ${s.instance_id}`, `
+    <p>Now: <b>${esc(s.instance_type || '?')}</b> · usual: <b>${esc(usual || '?')}</b></p>
+    <p class="dim">Use this when Start says AWS has no spare servers of this size: pick a bigger one and press Start.
+      A bigger size costs more for every hour it runs. After stopping, press <b>Back to usual size</b>.</p>
+    <div class="form-grid">
+      <label>New size<select id="sz-type">${(s.sizes || []).map(t =>
+        `<option value="${esc(t)}" ${t === s.instance_type ? 'selected' : ''}>${esc(t)}${t === usual ? ' (usual)' : ''}${t.startsWith('g5') ? ' (other GPU, not yet tried)' : ''}</option>`).join('')}</select></label>
+      <label class="check"><input type="checkbox" id="sz-usual"> Make this its usual size</label>
+    </div><div class="err" id="sz-err"></div>
+    <div class="actions">
+      <button class="btn primary" onclick="setSize(${id})">Change size</button>
+      ${usual && usual !== s.instance_type ? `<button class="btn" onclick="sizeBack(${id})">Back to usual size (${esc(usual)})</button>` : ''}
+    </div>`);
+}
+async function setSize(id) {
+  const t = $('sz-type').value, makeUsual = $('sz-usual').checked;
+  $('sz-err').textContent = 'Changing… (a few seconds)';
+  try {
+    await api(`/servers/${id}/size`, 'POST', {instance_type: t, make_usual: makeUsual});
+    closeModal(); toast(`Size is now ${t}. Press Start.`); refresh();
+  } catch (e) { $('sz-err').textContent = e.message; }
+}
+function sizeBack(id) {
+  closeModal();
+  act(() => api(`/servers/${id}/size`, 'POST', {usual: true}), 'Back to its usual size');
 }
 
 function serverAction(id, action) { act(() => api(`/servers/${id}/${action}`, 'POST'), `${action} sent`); }

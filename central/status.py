@@ -161,6 +161,9 @@ class StatusService:
                 "recommended": sizing.recommend(c["plan"], count),
                 "servers": [{"id": s["id"], "instance_id": s["instance_id"], "role": s["role"],
                              "deployed_version": s["deployed_version"], "deployed_at": s["deployed_at"],
+                             # the size it normally runs at, and the ones it may be switched to
+                             "usual_type": s.get("usual_type") or views[s["id"]]["instance_type"],
+                             "sizes": sizing.sizes_for(s["role"]),
                              **views[s["id"]], "edge": edge.get(s["id"])} for s in mine],
                 "cameras": cams,
                 "devices": self.registry.devices(c["id"]),

@@ -73,6 +73,10 @@ Edge servers get new code from the control room: **Publish** (top bar), then **D
 - The drone-PC stream is 720p x264 superfast 2500 kbps (1080p overloaded the laptop CPU).
 - Browsers cached old pages: web files are served with Cache-Control: no-cache.
 - The first AI deploy installs big packages; deploy logs: control room -> server Logs -> deploy-log.
+- AWS often has no spare g4dn.xlarge in bardoli's zone (ap-south-1a): Start fails with
+  InsufficientInstanceCapacity. Control room -> server -> Size: start it bigger for the day,
+  then Back to usual size once stopped. Needs the ResizeOnly... statement of
+  central/iam-policy.json applied in AWS (`aws_setup.py --apply --central user`, owner's login).
 
 ## Not yet tested on real hardware
 

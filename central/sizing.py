@@ -9,6 +9,17 @@ import math
 LIVE = [(4, "t3.medium"), (10, "t3.large")]          # (max cameras, instance type)
 AI = [(2, "g4dn.xlarge"), (4, "g4dn.2xlarge")]
 
+# Sizes a stopped server may be switched to from the control room (when AWS has none of its
+# usual size left in its zone, start it bigger for the day, then go back). Same kind only: an
+# AI server keeps a GPU. g5 has another GPU (A10G, not the T4 of g4dn): not yet tried with
+# the AI image, so it is listed last.
+SIZES = {"live": ["t3.medium", "t3.large", "t3.xlarge"],
+         "ai": ["g4dn.xlarge", "g4dn.2xlarge", "g4dn.4xlarge", "g5.xlarge", "g5.2xlarge"]}
+
+
+def sizes_for(role):
+    return list(SIZES.get(role, []))
+
 
 def recommend(plan, cameras):
     """List of {"role", "instance_type", "cameras"}, one per server."""

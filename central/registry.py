@@ -96,7 +96,7 @@ class Registry:
     def _add_missing_columns(self):
         """Databases made by an older version get the new columns (data is kept)."""
         wanted = {"clients": ["edge_version TEXT", "agent_version TEXT", "auto_stop_minutes INTEGER"],
-                  "servers": ["deployed_version TEXT", "deployed_at REAL"],
+                  "servers": ["deployed_version TEXT", "deployed_at REAL", "usual_type TEXT"],
                   "releases": ["client_id TEXT", "based_on TEXT", "note TEXT"],
                   "devices": ["nonce TEXT"],
                   "cameras": ["video_source TEXT NOT NULL DEFAULT 'laptop'"]}
@@ -205,6 +205,12 @@ class Registry:
             db.execute("UPDATE servers SET last_state=?, last_ip=?, last_seen=?, "
                        "instance_type=COALESCE(?, instance_type) WHERE instance_id=?",
                        (state, ip, self.clock(), instance_type, instance_id))
+
+    def record_size(self, server_id, instance_type, usual_type):
+        """The size a server was just switched to, and the size it normally runs at."""
+        with self._tx() as db:
+            db.execute("UPDATE servers SET instance_type=?, usual_type=? WHERE id=?",
+                       (instance_type, usual_type, server_id))
 
     def record_deployed(self, server_id, version):
         with self._tx() as db:

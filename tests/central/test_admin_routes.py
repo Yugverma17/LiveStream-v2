@@ -145,3 +145,80 @@ def test_camera_count_follows_the_cameras_really_added(central):
         db.execute("UPDATE clients SET cameras=1 WHERE id='acme'")
     page = central.http.get("/admin/api/clients/acme").json()["client"]
     assert page["camera_count"] == 2 and len(page["cameras"]) == 2
+
+
+# ---------------------------------------------------------------- server size
+def instance_type(central, sid):
+    iid = central.registry.server(sid)["instance_id"]
+    return central.ec2.describe_instances(InstanceIds=[iid])["Reservations"][0]["Instances"][0]["InstanceType"]
+
+
+def stopped_ai_server(central):
+    ids = central.setup_client(plan="ai", instance_type="g4dn.xlarge")
+    sid = ids["server_id"]
+    central.post(f"/admin/api/servers/{sid}/stop")
+    return sid
+
+
+def test_a_stopped_server_goes_bigger_for_the_day_and_back_to_its_usual_size(central):
+    sid = stopped_ai_server(central)
+    r = central.post(f"/admin/api/servers/{sid}/size", {"instance_type": "g4dn.2xlarge"})
+    assert r.status_code == 200 and r.json()["instance_type"] == "g4dn.2xlarge"
+    assert r.json()["usual_type"] == "g4dn.xlarge" and instance_type(central, sid) == "g4dn.2xlarge"
+    srv = central.http.get("/admin/api/clients/acme", headers=H).json()["client"]["servers"][0]
+    assert srv["instance_type"] == "g4dn.2xlarge" and srv["usual_type"] == "g4dn.xlarge"
+    assert srv["sizes"][:2] == ["g4dn.xlarge", "g4dn.2xlarge"]
+    r = central.post(f"/admin/api/servers/{sid}/size", {"usual": True})
+    assert r.status_code == 200 and instance_type(central, sid) == "g4dn.xlarge"
+    details = [e["detail"] for e in central.registry.audit() if e["action"] == "resize_server"]
+    assert any("g4dn.xlarge -> g4dn.2xlarge (usual g4dn.xlarge)" in d for d in details)
+    assert any("g4dn.2xlarge -> g4dn.xlarge (usual)" in d for d in details)
+
+
+def test_the_new_size_can_become_the_usual_one(central):
+    sid = stopped_ai_server(central)
+    r = central.post(f"/admin/api/servers/{sid}/size", {"instance_type": "g4dn.2xlarge", "make_usual": True})
+    assert r.json()["usual_type"] == "g4dn.2xlarge"
+    central.post(f"/admin/api/servers/{sid}/size", {"usual": True})
+    assert instance_type(central, sid) == "g4dn.2xlarge"
+
+
+def test_size_is_changed_only_when_stopped_and_only_to_a_listed_size_of_its_kind(central):
+    ids = central.setup_client(plan="ai", instance_type="g4dn.xlarge")
+    sid = ids["server_id"]
+    r = central.post(f"/admin/api/servers/{sid}/size", {"instance_type": "g4dn.2xlarge"})
+    assert r.status_code == 409 and "Stop the server first" in r.json()["error"]
+    central.post(f"/admin/api/servers/{sid}/stop")
+    for bad in ("t3.medium", "p4d.24xlarge", "", None):
+        assert central.post(f"/admin/api/servers/{sid}/size", {"instance_type": bad}).status_code == 400
+    assert instance_type(central, sid) == "g4dn.xlarge"
+    assert central.post("/admin/api/servers/999/size", {"instance_type": "g4dn.2xlarge"}).status_code == 404
+
+
+def test_no_capacity_at_start_says_what_to_do(central, monkeypatch):
+    from central.cloud import CloudError
+    sid = stopped_ai_server(central)
+
+    def no_capacity(iid):
+        raise CloudError(f"start {iid}: An error occurred (InsufficientInstanceCapacity) when calling the "
+                         "StartInstances operation: Insufficient capacity.")
+    monkeypatch.setattr(central.fleet, "start", no_capacity)
+    r = central.post(f"/admin/api/servers/{sid}/start")
+    assert r.status_code == 503 and "no spare g4dn.xlarge" in r.json()["error"] and "press Size" in r.json()["error"]
+
+
+def test_control_room_has_the_size_button(central):
+    js = central.http.get("/admin/admin.js").text
+    assert 'onclick="openSize(${s.id})"' in js and "sizeBack(${s.id})" in js
+    assert "api(`/servers/${id}/size`, 'POST', {usual: true})" in js
+
+
+def test_the_policy_lets_central_resize_only_its_own_servers_to_listed_sizes():
+    import json
+    import os
+    from central import sizing
+    policy = json.load(open(os.path.join(os.path.dirname(__file__), "..", "..", "central", "iam-policy.json")))
+    st = next(s for s in policy["Statement"] if s["Action"] == "ec2:ModifyInstanceAttribute")
+    assert st["Condition"]["StringEquals"] == {"aws:ResourceTag/agrocast-managed": "true"}
+    assert sorted(st["Condition"]["StringLike"]["ec2:Attribute/InstanceType"]) == sorted(
+        t for sizes in sizing.SIZES.values() for t in sizes)

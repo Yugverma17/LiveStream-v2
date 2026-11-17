@@ -107,6 +107,14 @@ class Fleet:
         _wrap(lambda: self.ec2.stop_instances(InstanceIds=[instance_id]), f"stop {instance_id}")
         self.forget(instance_id)
 
+    def resize(self, instance_id, instance_type):
+        """Change a STOPPED server's size (AWS refuses while it runs). Its disk, IP setup and
+        everything on it stay; only the machine it starts on changes."""
+        _wrap(lambda: self.ec2.modify_instance_attribute(InstanceId=instance_id,
+                                                         InstanceType={"Value": instance_type}),
+              f"resize {instance_id}")
+        self.forget(instance_id)
+
     def client_tag(self, instance_id):
         """The agrocast-client tag on a server ("" if none, None if the server doesn't exist)."""
         r = _wrap(lambda: self.ec2.describe_tags(Filters=[{"Name": "resource-id", "Values": [instance_id]}]),

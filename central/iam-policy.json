@@ -33,6 +33,29 @@
       }
     },
     {
+      "Sid": "ResizeOnlyAgrocastServersToListedSizes",
+      "Effect": "Allow",
+      "Action": "ec2:ModifyInstanceAttribute",
+      "Resource": "arn:aws:ec2:ap-south-1:*:instance/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/agrocast-managed": "true"
+        },
+        "StringLike": {
+          "ec2:Attribute/InstanceType": [
+            "t3.medium",
+            "t3.large",
+            "t3.xlarge",
+            "g4dn.xlarge",
+            "g4dn.2xlarge",
+            "g4dn.4xlarge",
+            "g5.xlarge",
+            "g5.2xlarge"
+          ]
+        }
+      }
+    },
+    {
       "Sid": "DeleteOnlyAgrocastServers",
       "Effect": "Allow",
       "Action": "ec2:TerminateInstances",
