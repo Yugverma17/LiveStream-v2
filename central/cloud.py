@@ -22,6 +22,7 @@ from . import security
 
 AWS_CONFIG = Config(connect_timeout=3, read_timeout=8, retries={"max_attempts": 2, "mode": "standard"})
 MANAGED_TAG = "agrocast-managed"
+SERVER_TAG = "agrocast-server"          # on a capacity reservation: the server it is for
 
 
 class CloudError(Exception):
@@ -34,6 +35,7 @@ class Instance:
     state: str                    # pending / running / stopping / stopped / ... / missing
     public_ip: str = None
     instance_type: str = None
+    zone: str = None              # availability zone, e.g. ap-south-1a
 
 
 def make_clients(region):
@@ -76,6 +78,7 @@ class Fleet:
         self.quotas = quotas             # Service Quotas client, or None: limits unknown
         self._cache = {}                 # instance_id -> (fetched_at, Instance)
         self._limits = {}                # quota code -> (fetched_at, vCPUs or None)
+        self._reserved = None            # (fetched_at, {instance_id: reservation})
         self._lock = threading.Lock()
 
     def vcpu_limit(self, quota_code):
@@ -129,8 +132,63 @@ class Fleet:
             for res in page["Reservations"]:
                 for inst in res["Instances"]:
                     found[inst["InstanceId"]] = Instance(inst["InstanceId"], inst["State"]["Name"],
-                                                         inst.get("PublicIpAddress"), inst.get("InstanceType"))
+                                                         inst.get("PublicIpAddress"), inst.get("InstanceType"),
+                                                         inst.get("Placement", {}).get("AvailabilityZone"))
         return found
+
+    # ---------------------------------------------------------------- capacity reservations
+    # The only sure way to start a GPU server when AWS is short of them: AWS holds one machine
+    # of the server's size in its zone from the moment the reservation is made until it is
+    # cancelled, and bills it by the hour all that time (running or not; a running server uses
+    # it, so it isn't billed twice). Made "open": the server uses it by itself at Start.
+    def reservations(self):
+        """{instance_id: {"id", "instance_type", "zone", "since"}} of the reservations central
+        made (tagged with their server); {} when AWS can't say (the page must not fail)."""
+        now = self.clock()
+        with self._lock:
+            hit = self._reserved
+        if hit and now - hit[0] <= self.cache_s:
+            return hit[1]
+        found = {}
+        try:
+            r = self.ec2.describe_capacity_reservations(Filters=[
+                {"Name": f"tag:{MANAGED_TAG}", "Values": ["true"]},
+                {"Name": "state", "Values": ["active", "pending"]}])
+            for cr in r.get("CapacityReservations", []):
+                tags = {t["Key"]: t["Value"] for t in cr.get("Tags", [])}
+                server = tags.get(SERVER_TAG)
+                if server:
+                    created = cr.get("CreateDate")
+                    found[server] = {"id": cr["CapacityReservationId"], "instance_type": cr.get("InstanceType"),
+                                     "zone": cr.get("AvailabilityZone"), "state": cr.get("State"),
+                                     "since": created.timestamp() if hasattr(created, "timestamp") else None}
+        except Exception:
+            found = {}
+        with self._lock:
+            self._reserved = (now, found)
+        return found
+
+    def reserve(self, instance_id, client_id):
+        """Hold one machine of this server's size in its zone; returns the reservation id."""
+        inst = self.describe([instance_id])[instance_id]
+        if not inst.instance_type or not inst.zone:
+            raise CloudError(f"reserve for {instance_id}: its size or zone is not known")
+        tags = [{"Key": MANAGED_TAG, "Value": "true"}, {"Key": "agrocast-client", "Value": client_id},
+                {"Key": SERVER_TAG, "Value": instance_id}]
+        r = _wrap(lambda: self.ec2.create_capacity_reservation(
+            InstanceType=inst.instance_type, InstancePlatform="Linux/UNIX", AvailabilityZone=inst.zone,
+            InstanceCount=1, InstanceMatchCriteria="open", EndDateType="unlimited",
+            TagSpecifications=[{"ResourceType": "capacity-reservation", "Tags": tags}]),
+            f"reserve {inst.instance_type} in {inst.zone}")
+        with self._lock:
+            self._reserved = None
+        return r["CapacityReservation"]["CapacityReservationId"]
+
+    def cancel_reservation(self, reservation_id):
+        _wrap(lambda: self.ec2.cancel_capacity_reservation(CapacityReservationId=reservation_id),
+              f"cancel reservation {reservation_id}")
+        with self._lock:
+            self._reserved = None
 
     def forget(self, instance_id):
         with self._lock:

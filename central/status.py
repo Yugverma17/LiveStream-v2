@@ -147,6 +147,7 @@ class StatusService:
             except Exception as e:                 # one bad probe never breaks the page
                 edge[sid] = {"reachable": False, "reason": str(e)}
 
+        reserved = self.fleet.reservations() if servers else {}
         clients = []
         for c in self.registry.clients():
             mine = [s for s in servers if s["client_id"] == c["id"]]
@@ -168,6 +169,8 @@ class StatusService:
                              # how many of those vCPUs this AWS account may run at once (None: unknown)
                              "vcpu_limit": self.fleet.vcpu_limit(sizing.quota_code(
                                  s.get("usual_type") or views[s["id"]]["instance_type"])),
+                             # AWS holds a machine for it (Start always works), or None
+                             "reservation": reserved.get(s["instance_id"]),
                              **views[s["id"]], "edge": edge.get(s["id"])} for s in mine],
                 "cameras": cams,
                 "devices": self.registry.devices(c["id"]),

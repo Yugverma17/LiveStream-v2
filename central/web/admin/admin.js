@@ -300,7 +300,8 @@ function serverRow(c, s) {
   const offSize = s.usual_type && s.instance_type && s.usual_type !== s.instance_type;
   return `<tr>
     <td><div>${esc(s.instance_id)}</div><div class="dim small">${esc(s.instance_type || '')} · ${esc(s.role)}</div>
-      ${offSize ? `<div class="small warn">not its usual size (${esc(s.usual_type)})</div>` : ''}</td>
+      ${offSize ? `<div class="small warn">not its usual size (${esc(s.usual_type)})</div>` : ''}
+      ${reservationLine(s)}</td>
     <td><span class="state ${esc(s.state)}">${esc(s.state)}</span>${s.stale ? '<div class="stale">last known</div>' : ''}</td>
     <td>${s.ip ? `${esc(s.ip)} <button class="btn small ghost" onclick="copy('${esc(s.ip)}')">copy</button>` : '<span class="dim">-</span>'}</td>
     <td>${ipSync(s)}</td>
@@ -313,6 +314,8 @@ function serverRow(c, s) {
       <button class="btn small" ${running ? '' : 'disabled'} onclick="openLogs(${s.id})">Logs</button>
       <button class="btn small" ${stopped ? '' : 'disabled'} title="${stopped ? 'Change the server size' : 'Stop the server to change its size'}" onclick="openSize(${s.id})">Size</button>
       ${offSize && stopped ? `<button class="btn small" onclick="sizeBack(${s.id})">Back to usual size</button>` : ''}
+      ${s.reservation ? `<button class="btn small danger" onclick="unreserveServer(${s.id})">Cancel reservation</button>`
+        : `<button class="btn small" title="Have AWS hold a machine for this server, so Start always works" onclick="reserveServer(${s.id})">Reserve</button>`}
     </div></td>
   </tr>`;
 }
@@ -699,7 +702,33 @@ function sizeBack(id) {
 
 function serverAction(id, action) { act(() => api(`/servers/${id}/${action}`, 'POST'), `${action} sent`); }
 function confirmStop(id, iid) {
-  if (confirm(`Stop ${iid}? Live video for this client ends until it is started again.`)) serverAction(id, 'stop');
+  const s = serverById(id);
+  const kept = s && s.reservation ? '\n\nIts reservation stays, and is billed, until you press Cancel reservation.' : '';
+  if (confirm(`Stop ${iid}? Live video for this client ends until it is started again.${kept}`)) serverAction(id, 'stop');
+}
+
+// ------------------------------------------------------------------ capacity reservation
+// When AWS has no spare GPU servers, no size or zone is sure to start. A reservation is:
+// AWS holds one machine of the server's size in its zone, so Start always works, and bills it
+// by the hour (running or not) until it is cancelled. Book it when AWS has machines (e.g. the
+// evening before a flight), cancel it after.
+function reservationLine(s) {
+  const r = s.reservation;
+  if (!r) return '';
+  const hours = r.since ? ` for ${((Date.now() / 1000 - r.since) / 3600).toFixed(1)} h` : '';
+  const other = r.instance_type && s.instance_type && r.instance_type !== s.instance_type
+    ? `<div class="small warn">reserved ${esc(r.instance_type)}, but the server is ${esc(s.instance_type)}: Start won't use it</div>` : '';
+  return `<div class="small ok">machine reserved (${esc(r.instance_type || '')})${hours} · billed until cancelled</div>${other}`;
+}
+function reserveServer(id) {
+  const s = serverById(id);
+  if (!s) return;
+  if (!confirm(`Reserve one ${s.instance_type} for this server?\n\nFrom now on Start always works. AWS bills it at the server's normal hourly price for every hour it is reserved, running or not, until you press Cancel reservation.`)) return;
+  act(() => api(`/servers/${id}/reserve`, 'POST'), 'Reserved: Start will work. Cancel it when you are done flying.');
+}
+function unreserveServer(id) {
+  if (!confirm('Cancel the reservation? Its billing stops. A running server keeps running; the next Start may fail again if AWS has no spare servers.')) return;
+  act(() => api(`/servers/${id}/unreserve`, 'POST'), 'Reservation cancelled');
 }
 function deployServer(id) { act(() => api(`/servers/${id}/deploy`, 'POST', {}), 'Deploy started. Follow it under Jobs.'); }
 function deployAll() {

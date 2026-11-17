@@ -304,6 +304,38 @@ def build(registry, fleet, secrets, status, releases, edge_releases, ops, signer
     def stop(server_id: int, user=Depends(admin)):
         return server_action(server_id, user, "stop")
 
+    @r.post("/servers/{server_id}/reserve")
+    def reserve(server_id: int, user=Depends(admin)):
+        """Have AWS hold one machine of this server's size in its zone: Start then always works.
+        Billed by the hour until cancelled, running or not."""
+        server = registry.server(server_id)
+        if not server:
+            error(404, "no such server")
+        if fleet.reservations().get(server["instance_id"]):
+            error(409, "This server already has a reservation")
+        try:
+            rid = fleet.reserve(server["instance_id"], server["client_id"])
+        except CloudError as e:
+            if "InsufficientInstanceCapacity" in str(e):
+                error(503, "AWS has no spare server of this size to reserve in this zone right now either. "
+                           "Try again later (book the evening before a flight); once reserved, Start always works.")
+            error(503, f"AWS: {e}")
+        registry.log(user, "reserve_server", server["client_id"], f"{server['instance_id']} {rid}")
+        return {"server_id": server_id, "reservation": fleet.reservations().get(server["instance_id"]) or {"id": rid}}
+
+    @r.post("/servers/{server_id}/unreserve")
+    def unreserve(server_id: int, user=Depends(admin)):
+        server = registry.server(server_id)
+        if not server:
+            error(404, "no such server")
+        rv = fleet.reservations().get(server["instance_id"])
+        if not rv:
+            error(404, "This server has no reservation")
+        with user_errors():
+            fleet.cancel_reservation(rv["id"])
+        registry.log(user, "unreserve_server", server["client_id"], f"{server['instance_id']} {rv['id']}")
+        return {"server_id": server_id, "reservation": None}
+
     @r.post("/servers/{server_id}/size")
     def resize(server_id: int, data=Depends(json_object), user=Depends(admin)):
         """Switch a stopped server to another size ({"instance_type"}), or back to the size it

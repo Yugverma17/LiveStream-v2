@@ -299,3 +299,89 @@ def test_the_policy_may_read_the_limits():
     policy = json.load(open(os.path.join(os.path.dirname(__file__), "..", "..", "central", "iam-policy.json")))
     st = next(s for s in policy["Statement"] if s["Sid"] == "ReadServerLimits")
     assert set(st["Action"]) == {"servicequotas:GetServiceQuota", "servicequotas:GetAWSDefaultServiceQuota"}
+
+
+# ---------------------------------------------------------------- capacity reservation
+class Ec2WithReservations:
+    """The simulated EC2 (moto), plus capacity reservations, which moto doesn't have."""
+
+    def __init__(self, ec2, no_capacity=False):
+        self._ec2, self.no_capacity, self.made, self.cancelled = ec2, no_capacity, [], []
+
+    def __getattr__(self, name):
+        return getattr(self._ec2, name)
+
+    def create_capacity_reservation(self, **kw):
+        if self.no_capacity:
+            from botocore.exceptions import ClientError
+            raise ClientError({"Error": {"Code": "InsufficientInstanceCapacity", "Message": "no"}},
+                              "CreateCapacityReservation")
+        rid = f"cr-{len(self.made):017d}"
+        self.made.append(dict(kw, id=rid))
+        return {"CapacityReservation": {"CapacityReservationId": rid}}
+
+    def cancel_capacity_reservation(self, CapacityReservationId):
+        self.cancelled.append(CapacityReservationId)
+        return {"Return": True}
+
+    def describe_capacity_reservations(self, Filters):
+        import datetime
+        assert {"Name": "tag:agrocast-managed", "Values": ["true"]} in Filters
+        return {"CapacityReservations": [
+            {"CapacityReservationId": m["id"], "InstanceType": m["InstanceType"], "State": "active",
+             "AvailabilityZone": m["AvailabilityZone"], "CreateDate": datetime.datetime(2026, 11, 17, 10, 0,
+                                                                                        tzinfo=datetime.timezone.utc),
+             "Tags": m["TagSpecifications"][0]["Tags"]}
+            for m in self.made if m["id"] not in self.cancelled]}
+
+
+def test_reserve_holds_a_machine_of_the_servers_size_in_its_zone_and_cancel_lets_it_go(central):
+    ids = central.setup_client(plan="ai", instance_type="g4dn.xlarge")
+    sid, iid = ids["server_id"], ids["instance_id"]
+    ec2 = central.fleet.ec2 = Ec2WithReservations(central.ec2)
+    r = central.post(f"/admin/api/servers/{sid}/reserve")
+    assert r.status_code == 200 and r.json()["reservation"]["instance_type"] == "g4dn.xlarge"
+    made = ec2.made[0]
+    zone = central.ec2.describe_instances(InstanceIds=[iid])["Reservations"][0]["Instances"][0]["Placement"]
+    assert made["AvailabilityZone"] == zone["AvailabilityZone"] and made["InstanceCount"] == 1
+    assert made["InstanceMatchCriteria"] == "open" and made["InstancePlatform"] == "Linux/UNIX"
+    assert {"Key": "agrocast-server", "Value": iid} in made["TagSpecifications"][0]["Tags"]
+    srv = central.http.get("/admin/api/clients/acme", headers=H).json()["client"]["servers"][0]
+    assert srv["reservation"]["id"] == made["id"] and srv["reservation"]["since"]
+    assert central.post(f"/admin/api/servers/{sid}/reserve").status_code == 409     # one per server
+    r = central.post(f"/admin/api/servers/{sid}/unreserve")
+    assert r.status_code == 200 and ec2.cancelled == [made["id"]]
+    assert central.http.get("/admin/api/clients/acme", headers=H).json()["client"]["servers"][0]["reservation"] is None
+    assert central.post(f"/admin/api/servers/{sid}/unreserve").status_code == 404
+    actions = [e["action"] for e in central.registry.audit()]
+    assert "reserve_server" in actions and "unreserve_server" in actions
+
+
+def test_reserving_when_aws_has_none_says_so(central):
+    ids = central.setup_client(plan="ai", instance_type="g4dn.xlarge")
+    central.fleet.ec2 = Ec2WithReservations(central.ec2, no_capacity=True)
+    r = central.post(f"/admin/api/servers/{ids['server_id']}/reserve")
+    assert r.status_code == 503 and "no spare server of this size to reserve" in r.json()["error"]
+
+
+def test_the_page_works_when_reservations_cannot_be_read(central):
+    central.setup_client()
+    srv = central.http.get("/admin/api/clients/acme", headers=H).json()["client"]["servers"][0]
+    assert srv["reservation"] is None                          # moto has no reservations: unknown, no error
+
+
+def test_control_room_has_reserve_and_cancel(central):
+    js = central.http.get("/admin/admin.js").text
+    assert 'onclick="reserveServer(${s.id})"' in js and 'onclick="unreserveServer(${s.id})"' in js
+    assert "billed until cancelled" in js and "Its reservation stays, and is billed" in js
+
+
+def test_the_policy_lets_central_reserve_and_cancel_only_its_own_reservations():
+    import json
+    import os
+    policy = json.load(open(os.path.join(os.path.dirname(__file__), "..", "..", "central", "iam-policy.json")))
+    by = {s["Sid"]: s for s in policy["Statement"]}
+    assert by["ReserveMachinesOnlyAsAgrocast"]["Condition"]["StringEquals"] == {"aws:RequestTag/agrocast-managed": "true"}
+    assert by["CancelOnlyAgrocastReservations"]["Condition"]["StringEquals"] == {"aws:ResourceTag/agrocast-managed": "true"}
+    assert by["TagReservationsWhenMade"]["Condition"]["StringEquals"]["ec2:CreateAction"] == "CreateCapacityReservation"
+    assert "ec2:DescribeCapacityReservations" in by["SeeServers"]["Action"]

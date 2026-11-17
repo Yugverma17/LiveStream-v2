@@ -6,7 +6,8 @@
       "Effect": "Allow",
       "Action": [
         "ec2:DescribeInstances",
-        "ec2:DescribeTags"
+        "ec2:DescribeTags",
+        "ec2:DescribeCapacityReservations"
       ],
       "Resource": "*"
     },
@@ -63,6 +64,47 @@
         "servicequotas:GetAWSDefaultServiceQuota"
       ],
       "Resource": "*"
+    },
+    {
+      "Sid": "ReserveMachinesOnlyAsAgrocast",
+      "Effect": "Allow",
+      "Action": "ec2:CreateCapacityReservation",
+      "Resource": "arn:aws:ec2:ap-south-1:*:capacity-reservation/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/agrocast-managed": "true"
+        }
+      }
+    },
+    {
+      "Sid": "TagReservationsWhenMade",
+      "Effect": "Allow",
+      "Action": "ec2:CreateTags",
+      "Resource": "arn:aws:ec2:ap-south-1:*:capacity-reservation/*",
+      "Condition": {
+        "StringEquals": {
+          "ec2:CreateAction": "CreateCapacityReservation",
+          "aws:RequestTag/agrocast-managed": "true"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "agrocast-managed",
+            "agrocast-client",
+            "agrocast-server"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "CancelOnlyAgrocastReservations",
+      "Effect": "Allow",
+      "Action": "ec2:CancelCapacityReservation",
+      "Resource": "arn:aws:ec2:ap-south-1:*:capacity-reservation/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/agrocast-managed": "true"
+        }
+      }
     },
     {
       "Sid": "DeleteOnlyAgrocastServers",
