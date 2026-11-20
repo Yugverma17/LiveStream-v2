@@ -35,15 +35,15 @@ function renderDetectionOverlay(){
   const video=document.getElementById('video-'+selectedCamId);
   if(!overlay||!video)return;
   // clear overlays on every OTHER camera card (only the selected one gets boxes)
-  cameras.forEach(c=>{if(c.id!==selectedCamId){const o=document.getElementById('detect-overlay-'+c.id);if(o)o.innerHTML='';}});
+  cameras.forEach(c=>{if(c.id!==selectedCamId){const o=document.getElementById('detect-overlay-'+c.id);if(o&&o._html){o.innerHTML='';o._html='';}}});
   const boxes=currentDetections.boxes||[];
   const vw=currentDetections.w||1920, vh=currentDetections.h||1080;
   const dispW=video.clientWidth, dispH=video.clientHeight;
-  if(!dispW||!dispH){overlay.innerHTML='';return;}
+  if(!dispW||!dispH){if(overlay._html){overlay.innerHTML='';overlay._html='';}return;}
   overlay.classList.toggle('ruler',!!rulerKind);   // a ruler is picked: taps go through the boxes to it
   const scale=Math.min(dispW/vw,dispH/vh);
   const offX=(dispW-vw*scale)/2, offY=(dispH-vh*scale)/2;
-  overlay.innerHTML=boxes.map(b=>{
+  const html=boxes.map(b=>{
     // boxes come from the server: only numbers go into style/onclick, the label is escaped
     const id=Number(b.id), cls=Number(b.cls);
     const left=offX+Number(b.x)*vw*scale;
@@ -56,6 +56,9 @@ function renderDetectionOverlay(){
     return `<div class="detect-box ${isFollowed?'followed':''}${size?' sized':''}" style="left:${left}px;top:${top}px;width:${w}px;height:${h}px;" onclick="onDetectBoxClick(${id},${cls})">
       <span class="detect-label">${esc(b.label)}${size}${isFollowed?' • following':''}</span></div>`;
   }).join('');
+  // 4 times a second: rebuild the boxes only when they changed (an unchanged rebuild still made
+  // the browser redo the page, and a hovered box flickered)
+  if(overlay._html!==html){overlay.innerHTML=html;overlay._html=html;}
 }
 async function onDetectBoxClick(trackId,classId){
   if(!currentIP||!currentKey||!selectedCamId)return;
