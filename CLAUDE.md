@@ -86,7 +86,7 @@ Edge servers get new code from the control room: **Publish** (top bar), then **D
 - Auto-follow robustness (branch ai-follow-robustness): simulated only; flight checklist and
   the riskiest parts in `docs/AUTO_FOLLOW.md`.
 - Measuring objects (portal Gimbal tab -> Measure): the sums are tested, real sizes against a
-  tape measure are not; reading the drone's height from the MK15's telemetry link has never
-  run on an MK15. What to check first: `docs/MEASURE.md`.
+  tape measure are not. The drone's height from the MK15's telemetry works on Drone 1's MK15
+  (needs SIYI TX > Datalink > Connection = UDP); not yet checked in flight. See `docs/MEASURE.md`.
 - Old stopped servers from before this system (sentinel-gpu, agrocast-main-*, Client1-*) still
   cost ~$29/month in disks; the owner decides about them.

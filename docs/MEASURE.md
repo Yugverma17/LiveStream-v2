@@ -57,7 +57,10 @@ on, the Agrocast Remote app sends one heartbeat a second there (as an onboard co
 250, never as a ground station) and reads the drone's position message; it uses the height
 above take-off. Switch off, or "Typed in here": nothing is opened or sent.
 
-**Never run on a real MK15. Before flying with it:**
+**Works on Drone 1's MK15 (20 Nov 2026), after SIYI TX app > Datalink > Connection = UDP:**
+height arrived within a second (-3.7 m on the ground: the barometer drifts until the drone is
+armed; it counts from where it took off). Not yet checked in flight, nor with QGroundControl
+open at the same time. Before relying on it:
 
 1. On the ground, props off, QGroundControl open and showing the drone.
 2. Portal: Measure on, "Read from the drone".
@@ -81,7 +84,7 @@ with the bytes and message ids that arrived):
 First try on Drone 2's MK15 (12 Nov 2026): nothing arrived, and QGroundControl on the MK15
 showed "disconnected" too, while SIYI's own FPV app showed the drone's height on its
 "Mavlink OSD". So the flight controller's telemetry does reach the MK15; the FPV app doesn't
-need the UDP datalink, this (like QGroundControl) does. Not yet retried with Connection = UDP.
+need the UDP datalink, this (like QGroundControl) does. With Connection = UDP it works (above).
 
 ## First real test
 
