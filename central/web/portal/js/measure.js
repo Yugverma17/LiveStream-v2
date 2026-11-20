@@ -77,7 +77,7 @@ function toggleMeasure(){setMeasure({on:!measureOn(selectedCamId)});}
 function onMeasureSource(v){setMeasure({height_source:v==='drone'?'drone':'manual'});}
 function onMeasureHeight(v){
   const h=parseFloat(v);
-  if(!Number.isFinite(h)||h<2||h>500){alert('Drone height: 2 to 500 m');return;}
+  if(!Number.isFinite(h)||h<0.5||h>500){alert('Height: 0.5 to 500 m');return;}
   setMeasure({height:h});
 }
 

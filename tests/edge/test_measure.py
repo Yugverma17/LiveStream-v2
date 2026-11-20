@@ -137,7 +137,7 @@ def test_measuring_is_off_until_switched_on_and_says_what_it_still_needs(client)
 
 
 def test_bad_settings_are_refused(client):
-    assert post(client, "set_measure", {"height": 0.5}).status_code == 400
+    assert post(client, "set_measure", {"height": 0.2}).status_code == 400
     assert post(client, "set_measure", {"height": 9000}).status_code == 400
     assert post(client, "set_measure", {"height": "high"}).status_code == 400
     assert post(client, "set_measure", {"height_source": "guess"}).status_code == 400
@@ -249,3 +249,14 @@ def test_the_remotes_reason_for_no_height_is_shown(client):
     assert get(client, "get_measure").json()["reason"] == "No height from the drone yet"
     camera(client, drone={"height": 61.25, "problem": why})                # a height wins
     assert get(client, "get_measure").json()["ready"]
+
+
+def test_a_typed_height_may_be_low_for_indoor_tries_but_the_drones_own_may_not(client):
+    post(client, "set_measure", {"on": True, "height": 0.8})               # a camera on a stand
+    camera(client, pitch=-30)
+    assert get(client, "get_measure").json()["ready"]
+    r = post(client, "measure_points", {"kind": "ground", "a": {"x": 0.45, "y": 0.6}, "b": {"x": 0.55, "y": 0.6}})
+    assert r.json()["ok"] and 0 < r.json()["value"] < 1
+    post(client, "set_measure", {"height_source": "drone"})
+    camera(client, pitch=-30, drone={"height": 1.5})                       # sitting on the ground
+    assert "too low" in get(client, "get_measure").json()["reason"]

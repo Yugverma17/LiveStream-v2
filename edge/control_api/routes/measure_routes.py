@@ -15,7 +15,8 @@ from .. import measure
 from ..deps import DEFAULT_CAM, cam_of, error, json_body
 
 HEIGHT_SOURCES = ("manual", "drone")
-MIN_HEIGHT_M, MAX_HEIGHT_M = 2.0, 500.0
+MIN_HEIGHT_M, MAX_HEIGHT_M = 0.5, 500.0      # typed in (0.5: a camera on a stand, to try it indoors)
+MIN_DRONE_M = 2.0                           # from the drone: lower than this it is on the ground
 STALE_S = 5.0                               # camera angle / drone height older than this: not used
 KINDS = ("ground", "height")
 PROBLEM_MAX = 200                           # the remote's "why no height", at most this long
@@ -82,8 +83,8 @@ class Measurer:
                 return None, "Type the drone's height above the ground", {}
             why = self.drone_problem(st, now)       # what the remote sees on the drone's link
             return None, "No height from the drone yet" + (f": {why}" if why else ""), {}
-        if height < MIN_HEIGHT_M:
-            return None, "The drone is too low to measure (under 2 m)", {}
+        if s["height_source"] == "drone" and height < MIN_DRONE_M:
+            return None, f"The drone is too low to measure (under {MIN_DRONE_M:g} m)", {}
         w, h = frame or (1920, 1080)
         using = {"height": round(float(height), 1), "pitch": st["pitch"], "zoom": zoom, "model": model,
                  "view": picture}
