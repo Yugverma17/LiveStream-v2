@@ -154,11 +154,29 @@ def build(store, live, measurer):
             return {"ok": False, "reason": reason}
         got = measure.measure_points(view, data["kind"], a, b)
         if got is None:
-            return {"ok": False, "reason": "Can't measure there: too close to the horizon"
-                    if data["kind"] == "ground" else "Can't measure that: tap the ground first, then the top"}
+            return {"ok": False, "reason": _why_not(view, data["kind"], a, b)}
         return {"ok": True, "kind": data["kind"], "using": using, **got}
 
     return r
+
+
+def _why_not(view, kind, a, b):
+    """Why the ruler can't measure these two taps, in words that say what to do."""
+    # the floor is only measured where the line of sight meets it at MIN_DOWN_DEG or more:
+    # from this high, that is the floor within this distance (tilting the camera doesn't change it)
+    reach = view.height / math.tan(math.radians(measure.MIN_DOWN_DEG))
+    too_far = (f"That floor point is too far for a camera {view.height:g} m up: from this height only the "
+               f"floor within about {reach:.0f} m can be measured. Go closer, or raise the camera")
+    ground_first = "Can't measure that: tap the ground first, then the top straight above it"
+    floor = [a, b] if kind == "ground" else [a]
+    for p in floor:
+        if view.ground(*p) is None:
+            # at or above eye level it isn't the floor at all; below it, the floor is too far away
+            if view.ray(*p)[2] <= 0:
+                return ground_first if kind == "height" else ("Both taps must be on the ground, below the "
+                                                              "camera's eye level")
+            return too_far
+    return ground_first
 
 
 def drone_report(raw):

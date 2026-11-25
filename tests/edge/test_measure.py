@@ -162,7 +162,7 @@ def test_the_ruler_says_why_when_it_cannot_measure(client):
     assert post(client, "measure_points", dict(two, kind="ground")).json() == {"ok": False, "reason": "Measuring is off"}
     post(client, "set_measure", {"on": True, "height": 60})
     camera(client, pitch=0)
-    assert "horizon" in post(client, "measure_points", dict(two, kind="ground")).json()["reason"]
+    assert "below the camera's eye level" in post(client, "measure_points", dict(two, kind="ground")).json()["reason"]
     assert post(client, "measure_points", dict(two, kind="area")).status_code == 400
     assert post(client, "measure_points", {"kind": "ground", "a": {"x": 2, "y": 0}, "b": {"x": 0, "y": 0}}).status_code == 400
 
@@ -281,3 +281,22 @@ def test_a_camera_on_the_floor_measures_with_a_small_error(client):
 def test_typed_height_error_is_a_few_percent_and_at_least_5_cm():
     assert measure.typed_height_err(0.25) == pytest.approx(0.02)
     assert measure.typed_height_err(40) == pytest.approx(2.0)
+
+
+def test_a_floor_point_too_far_for_a_low_camera_says_how_far_it_can_reach(client):
+    """The drone on the floor, camera 25 cm up: a stand 6 m away is seen only ~2 deg below eye
+    level, too flat to measure; the answer says so (not "tap the ground first")."""
+    post(client, "set_measure", {"on": True, "height": 0.25})
+    camera(client, pitch=0)
+    v = View(0.25, 0, 71.5)
+    foot, top = project(v, 6.0, 0, 0.25), project(v, 6.0, 0, -0.9)
+    r = post(client, "measure_points", {"kind": "height", "a": {"x": foot[0], "y": foot[1]},
+                                        "b": {"x": top[0], "y": top[1]}}).json()
+    assert not r["ok"] and "too far for a camera 0.25 m up" in r["reason"] and "within about 5 m" in r["reason"]
+    foot, top = project(v, 2.0, 0, 0.25), project(v, 2.0, 0, -0.4)         # 2 m away, 65 cm tall: fine
+    r = post(client, "measure_points", {"kind": "height", "a": {"x": foot[0], "y": foot[1]},
+                                        "b": {"x": top[0], "y": top[1]}}).json()
+    assert r["ok"] and r["value"] == pytest.approx(0.65, abs=0.01)
+    r = post(client, "measure_points", {"kind": "height", "a": {"x": top[0], "y": top[1]},
+                                        "b": {"x": foot[0], "y": foot[1]}}).json()   # the other way round
+    assert not r["ok"] and "tap the ground first" in r["reason"]
