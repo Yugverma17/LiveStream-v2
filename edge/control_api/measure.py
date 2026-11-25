@@ -74,6 +74,22 @@ class View:
         return (t * f, t * r)
 
 
+def reaches_floor(view, point, px_err=TAP_ERR_PX):
+    """True if this point meets the floor steeply enough also with the inputs off by their
+    errors (what with_error() tries): a point just inside MIN_DOWN_DEG can't be measured either."""
+    x, y = point
+    views = [view, view.changed(height=view.height + view.height_err),
+             view.changed(pitch=view.pitch + PITCH_ERR_DEG), view.changed(hfov_1x=view.hfov_1x * (1 + FOV_ERR))]
+    points = [(x, y), (x + px_err / view.w, y), (x, y + px_err / view.h)]
+    return all(v.ground(*point) is not None for v in views[1:]) and all(view.ground(*p) is not None for p in points)
+
+
+def floor_reach(view):
+    """How far away the floor can be measured from this camera height (also with the camera's
+    angle off by PITCH_ERR_DEG): the line of sight must meet it at MIN_DOWN_DEG or more."""
+    return view.height / math.tan(math.radians(MIN_DOWN_DEG + PITCH_ERR_DEG))
+
+
 def ground_length(view, a, b):
     """Metres between two points that are both on the ground."""
     pa, pb = view.ground(*a), view.ground(*b)

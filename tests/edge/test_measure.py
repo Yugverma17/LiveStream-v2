@@ -292,7 +292,7 @@ def test_a_floor_point_too_far_for_a_low_camera_says_how_far_it_can_reach(client
     foot, top = project(v, 6.0, 0, 0.25), project(v, 6.0, 0, -0.9)
     r = post(client, "measure_points", {"kind": "height", "a": {"x": foot[0], "y": foot[1]},
                                         "b": {"x": top[0], "y": top[1]}}).json()
-    assert not r["ok"] and "too far for a camera 0.25 m up" in r["reason"] and "within about 5 m" in r["reason"]
+    assert not r["ok"] and "too far for a camera 0.25 m up" in r["reason"] and "within about 3.6 m" in r["reason"]
     foot, top = project(v, 2.0, 0, 0.25), project(v, 2.0, 0, -0.4)         # 2 m away, 65 cm tall: fine
     r = post(client, "measure_points", {"kind": "height", "a": {"x": foot[0], "y": foot[1]},
                                         "b": {"x": top[0], "y": top[1]}}).json()
@@ -300,3 +300,25 @@ def test_a_floor_point_too_far_for_a_low_camera_says_how_far_it_can_reach(client
     r = post(client, "measure_points", {"kind": "height", "a": {"x": top[0], "y": top[1]},
                                         "b": {"x": foot[0], "y": foot[1]}}).json()   # the other way round
     assert not r["ok"] and "tap the ground first" in r["reason"]
+
+
+def test_a_floor_point_just_inside_the_limit_also_says_too_far(client):
+    """4 m away from 25 cm up is 3.6 deg down: measurable as such, but with the camera's
+    angle 1 deg off it isn't, so no size; the answer must be "too far", not "tap the ground"."""
+    post(client, "set_measure", {"on": True, "height": 0.25})
+    camera(client, pitch=0)
+    v = View(0.25, 0, 71.5)
+    a, b = project(v, 4.0, -0.3, 0.25), project(v, 4.0, 0.3, 0.25)
+    for kind, second in (("ground", b), ("height", project(v, 4.0, 0, -0.3))):
+        r = post(client, "measure_points", {"kind": kind, "a": {"x": a[0], "y": a[1]},
+                                            "b": {"x": second[0], "y": second[1]}}).json()
+        assert not r["ok"] and "too far for a camera 0.25 m up" in r["reason"], (kind, r)
+    near = project(v, 2.0, -0.3, 0.25), project(v, 2.0, 0.3, 0.25)       # 2 m: fine
+    r = post(client, "measure_points", {"kind": "ground", "a": {"x": near[0][0], "y": near[0][1]},
+                                        "b": {"x": near[1][0], "y": near[1][1]}}).json()
+    assert r["ok"] and r["value"] == pytest.approx(0.6, abs=0.01)
+
+
+def test_reach_is_about_14_times_the_camera_height():
+    assert measure.floor_reach(View(0.25, 0, 71.5)) == pytest.approx(3.58, abs=0.01)
+    assert measure.floor_reach(View(30, -45, 71.5)) == pytest.approx(429, abs=1)
