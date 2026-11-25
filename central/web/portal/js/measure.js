@@ -50,7 +50,7 @@ function showMeasure(){
   const st=document.getElementById('measure-status');
   if(m.ready){
     const u=m.using||{};
-    st.textContent=`Ready · drone ${Number(u.height).toFixed(1)} m up · camera ${Math.abs(Number(u.pitch)).toFixed(0)}° down · zoom ${Number(u.zoom).toFixed(1)}x`;
+    st.textContent=`Ready · camera ${Number(u.height)<10?Number(u.height).toFixed(2):Number(u.height).toFixed(1)} m up · camera ${Math.abs(Number(u.pitch)).toFixed(0)}° down · zoom ${Number(u.zoom).toFixed(1)}x`;
     st.style.color='var(--g4)';
   }else{
     st.textContent=on?(m.reason||''):'';
@@ -77,7 +77,7 @@ function toggleMeasure(){setMeasure({on:!measureOn(selectedCamId)});}
 function onMeasureSource(v){setMeasure({height_source:v==='drone'?'drone':'manual'});}
 function onMeasureHeight(v){
   const h=parseFloat(v);
-  if(!Number.isFinite(h)||h<0.5||h>500){alert('Height: 0.5 to 500 m');return;}
+  if(!Number.isFinite(h)||h<0.1||h>500){alert('Camera height: 0.1 to 500 m');return;}
   setMeasure({height:h});
 }
 

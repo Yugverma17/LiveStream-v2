@@ -24,7 +24,15 @@ import math
 # (ai_worker/follow/params.py). The ZT6's thermal one is worked out from its 13 mm lens.
 HFOV_1X = {("ZR10", None): 71.5, ("ZT6", "wide"): 84.5, ("ZT6", "thermal"): 32.9}
 
-HEIGHT_ERR_M = 2.0          # drone height above the ground at the object
+HEIGHT_ERR_M = 2.0          # drone height above the ground at the object (the drone's own reading)
+TYPED_ERR = 0.05            # a height measured and typed in: 5% of it ...
+TYPED_ERR_MIN_M = 0.02      # ... and at least 2 cm (a tape on the ground)
+
+
+def typed_height_err(height):
+    """How far off a typed-in height may be: a camera's height measured with a tape on the
+    ground is good to a few cm, where the drone's own reading in flight may be off by metres."""
+    return max(TYPED_ERR_MIN_M, TYPED_ERR * float(height))
 PITCH_ERR_DEG = 1.0         # camera's up/down angle
 FOV_ERR = 0.05              # field of view (SIYI gives the ZR10's lens as +-5%)
 TAP_ERR_PX = 2.0            # a point tapped on the video
@@ -37,12 +45,13 @@ class View:
     """What the camera sees: drone height (m), gimbal pitch (degrees, down is negative),
     field of view at 1x, zoom, and the picture's size in pixels."""
 
-    def __init__(self, height, pitch, hfov_1x, zoom=1.0, w=1920, h=1080):
+    def __init__(self, height, pitch, hfov_1x, zoom=1.0, w=1920, h=1080, height_err=HEIGHT_ERR_M):
         self.height, self.pitch, self.hfov_1x = float(height), float(pitch), float(hfov_1x)
         self.zoom, self.w, self.h = max(1.0, float(zoom or 1.0)), float(w), float(h)
+        self.height_err = float(height_err)         # how far off the height may be (the +- figure)
 
     def changed(self, **kw):
-        new = View(self.height, self.pitch, self.hfov_1x, self.zoom, self.w, self.h)
+        new = View(self.height, self.pitch, self.hfov_1x, self.zoom, self.w, self.h, self.height_err)
         for k, v in kw.items():
             setattr(new, k, v)
         return new
@@ -97,7 +106,7 @@ def with_error(fn, view, points, px_err):
     value = fn(view, *points)
     if value is None:
         return None
-    tries = [(view.changed(height=view.height + HEIGHT_ERR_M), points),
+    tries = [(view.changed(height=view.height + view.height_err), points),
              (view.changed(pitch=view.pitch + PITCH_ERR_DEG), points),
              (view.changed(hfov_1x=view.hfov_1x * (1 + FOV_ERR)), points)]
     dx, dy = px_err / view.w, px_err / view.h

@@ -137,7 +137,7 @@ def test_measuring_is_off_until_switched_on_and_says_what_it_still_needs(client)
 
 
 def test_bad_settings_are_refused(client):
-    assert post(client, "set_measure", {"height": 0.2}).status_code == 400
+    assert post(client, "set_measure", {"height": 0.05}).status_code == 400
     assert post(client, "set_measure", {"height": 9000}).status_code == 400
     assert post(client, "set_measure", {"height": "high"}).status_code == 400
     assert post(client, "set_measure", {"height_source": "guess"}).status_code == 400
@@ -198,7 +198,7 @@ def test_height_from_the_drone_is_used_while_fresh(client):
     assert get(client, "get_measure").json()["reason"] == "No height from the drone yet"
     camera(client, drone={"height": 61.25, "lat": 21.1, "lon": 72.8, "heading": 273.5, "junk": "x"})
     m = get(client, "get_measure").json()
-    assert m["ready"] and m["using"]["height"] == 61.2 and m["drone_height"] == 61.25
+    assert m["ready"] and m["using"]["height"] == 61.25 and m["drone_height"] == 61.25
     assert get(client, "get_gimbal_status").json()["drone"] == {"height": 61.25, "lat": 21.1, "lon": 72.8,
                                                                  "heading": 273.5}
     camera(client, drone=None)                                             # the remote lost it
@@ -225,7 +225,7 @@ def test_which_camera_and_which_view(client):
     camera(client, model=None)
     assert "Camera model not known" in get(client, "get_measure").json()["reason"]
     camera(client, model="ZT6", zoom=3.0)
-    assert get(client, "get_measure").json()["reason"] == "Pick the Thermal or Main view first"
+    assert get(client, "get_measure").json()["reason"].startswith("ZT6: press Main or Thermal")
     camera(client, model="ZT6", zoom=3.0, view="split")
     assert get(client, "get_measure").json()["reason"] == "Switch to Main or Thermal view to measure"
     camera(client, model="ZT6", zoom=3.0, view="wide")
@@ -260,3 +260,24 @@ def test_a_typed_height_may_be_low_for_indoor_tries_but_the_drones_own_may_not(c
     post(client, "set_measure", {"height_source": "drone"})
     camera(client, pitch=-30, drone={"height": 1.5})                       # sitting on the ground
     assert "too low" in get(client, "get_measure").json()["reason"]
+
+
+def test_a_camera_on_the_floor_measures_with_a_small_error(client):
+    """The drone on the ground, its camera 25 cm up (measured with a tape): the +- comes from
+    a few cm of height, not the 2 m the drone's own reading may be off by in flight."""
+    post(client, "set_measure", {"on": True, "height": 0.25})
+    camera(client, pitch=-30)
+    v = View(0.25, -30, 71.5)
+    a, b = project(v, 1.0, -0.2, 0.25), project(v, 1.0, 0.2, 0.25)      # 40 cm across, 1 m ahead
+    r = post(client, "measure_points", {"kind": "ground", "a": {"x": a[0], "y": a[1]}, "b": {"x": b[0], "y": b[1]}}).json()
+    assert r["ok"] and r["value"] == pytest.approx(0.4, abs=0.01) and r["err"] < 0.1
+    assert get(client, "get_measure").json()["using"]["height"] == 0.25
+    post(client, "set_measure", {"height_source": "drone"})
+    camera(client, pitch=-30, drone={"height": 30.0})
+    flying = post(client, "measure_points", {"kind": "ground", "a": {"x": 0.45, "y": 0.6}, "b": {"x": 0.55, "y": 0.6}}).json()
+    assert flying["err"] / flying["value"] > 0.05                           # the drone's reading: +-2 m
+
+
+def test_typed_height_error_is_a_few_percent_and_at_least_5_cm():
+    assert measure.typed_height_err(0.25) == pytest.approx(0.02)
+    assert measure.typed_height_err(40) == pytest.approx(2.0)

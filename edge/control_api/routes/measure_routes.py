@@ -15,7 +15,7 @@ from .. import measure
 from ..deps import DEFAULT_CAM, cam_of, error, json_body
 
 HEIGHT_SOURCES = ("manual", "drone")
-MIN_HEIGHT_M, MAX_HEIGHT_M = 0.5, 500.0      # typed in (0.5: a camera on a stand, to try it indoors)
+MIN_HEIGHT_M, MAX_HEIGHT_M = 0.1, 500.0      # typed in: the CAMERA's height (0.1: drone on the floor)
 MIN_DRONE_M = 2.0                           # from the drone: lower than this it is on the ground
 STALE_S = 5.0                               # camera angle / drone height older than this: not used
 KINDS = ("ground", "height")
@@ -75,7 +75,7 @@ class Measurer:
             return None, "Switch to Main or Thermal view to measure", {}
         hfov = measure.HFOV_1X.get((model, picture))
         if hfov is None:
-            return None, "Pick the Thermal or Main view first", {}
+            return None, "ZT6: press Main or Thermal (Gimbal tab, Thermal camera) so the view is known", {}
         zoom = 1.0 if picture == "thermal" else float(st.get("zoom") or 1.0)
         height = s["height"] if s["height_source"] == "manual" else self.drone_height(st, now)
         if height is None:
@@ -86,9 +86,10 @@ class Measurer:
         if s["height_source"] == "drone" and height < MIN_DRONE_M:
             return None, f"The drone is too low to measure (under {MIN_DRONE_M:g} m)", {}
         w, h = frame or (1920, 1080)
-        using = {"height": round(float(height), 1), "pitch": st["pitch"], "zoom": zoom, "model": model,
+        using = {"height": round(float(height), 2), "pitch": st["pitch"], "zoom": zoom, "model": model,
                  "view": picture}
-        return measure.View(height, st["pitch"], hfov, zoom, w, h), None, using
+        err = measure.HEIGHT_ERR_M if s["height_source"] == "drone" else measure.typed_height_err(height)
+        return measure.View(height, st["pitch"], hfov, zoom, w, h, err), None, using
 
     def annotate(self, cam, detections):
         """The detections with a "size" on each box that can be measured (measuring on)."""

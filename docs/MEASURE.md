@@ -30,7 +30,7 @@ added up. The assumed errors (in `measure.py`, NOT measured on a drone yet):
 
 | Input | Assumed error |
 |---|---|
-| Drone height | ±2 m |
+| Drone height | ±2 m read from the drone; typed in: ±5%, at least ±2 cm |
 | Camera angle | ±1° |
 | Field of view (lens) | ±5% (SIYI's figure for the ZR10) |
 | A tapped point / a box edge | ±2 / ±3 pixels |
