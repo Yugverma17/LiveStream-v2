@@ -35,6 +35,8 @@ def typed_height_err(height):
     return max(TYPED_ERR_MIN_M, TYPED_ERR * float(height))
 PITCH_ERR_DEG = 1.0         # camera's up/down angle
 FOV_ERR = 0.05              # field of view (SIYI gives the ZR10's lens as +-5%)
+FOV_ERR_CALIBRATED = 0.015  # ... once calibrated against 2+ known lengths
+CALIBRATE_RANGE = (0.8, 1.25)   # a lens figure off by more than this: the taps or height are wrong
 TAP_ERR_PX = 2.0            # a point tapped on the video
 BOX_ERR_PX = 3.0            # an edge of a detection box
 MIN_DOWN_DEG = 3.0          # lines of sight flatter than this aren't measured
@@ -45,13 +47,16 @@ class View:
     """What the camera sees: drone height (m), gimbal pitch (degrees, down is negative),
     field of view at 1x, zoom, and the picture's size in pixels."""
 
-    def __init__(self, height, pitch, hfov_1x, zoom=1.0, w=1920, h=1080, height_err=HEIGHT_ERR_M):
+    def __init__(self, height, pitch, hfov_1x, zoom=1.0, w=1920, h=1080, height_err=HEIGHT_ERR_M,
+                 fov_err=FOV_ERR):
         self.height, self.pitch, self.hfov_1x = float(height), float(pitch), float(hfov_1x)
         self.zoom, self.w, self.h = max(1.0, float(zoom or 1.0)), float(w), float(h)
         self.height_err = float(height_err)         # how far off the height may be (the +- figure)
+        self.fov_err = float(fov_err)               # ... and the lens's field of view
 
     def changed(self, **kw):
-        new = View(self.height, self.pitch, self.hfov_1x, self.zoom, self.w, self.h, self.height_err)
+        new = View(self.height, self.pitch, self.hfov_1x, self.zoom, self.w, self.h, self.height_err,
+                   self.fov_err)
         for k, v in kw.items():
             setattr(new, k, v)
         return new
@@ -79,7 +84,8 @@ def reaches_floor(view, point, px_err=TAP_ERR_PX):
     errors (what with_error() tries): a point just inside MIN_DOWN_DEG can't be measured either."""
     x, y = point
     views = [view, view.changed(height=view.height + view.height_err),
-             view.changed(pitch=view.pitch + PITCH_ERR_DEG), view.changed(hfov_1x=view.hfov_1x * (1 + FOV_ERR))]
+             view.changed(pitch=view.pitch + PITCH_ERR_DEG),
+             view.changed(hfov_1x=view.hfov_1x * (1 + view.fov_err))]
     points = [(x, y), (x + px_err / view.w, y), (x, y + px_err / view.h)]
     return all(v.ground(*point) is not None for v in views[1:]) and all(view.ground(*p) is not None for p in points)
 
@@ -124,7 +130,7 @@ def with_error(fn, view, points, px_err):
         return None
     tries = [(view.changed(height=view.height + view.height_err), points),
              (view.changed(pitch=view.pitch + PITCH_ERR_DEG), points),
-             (view.changed(hfov_1x=view.hfov_1x * (1 + FOV_ERR)), points)]
+             (view.changed(hfov_1x=view.hfov_1x * (1 + view.fov_err)), points)]
     dx, dy = px_err / view.w, px_err / view.h
     for i, (x, y) in enumerate(points):
         for moved in ((x + dx, y), (x, y + dy)):
@@ -165,3 +171,39 @@ def box_size(view, box):
         return None
     return {"across": round(across[0], 2), "across_err": round(across[1], 2),
             "tall": round(tall[0], 2), "tall_err": round(tall[1], 2), "dist": round(dist, 1)}
+
+
+# ---------------------------------------------------------------- lens calibration
+# The lens figures above are SIYI's (+-5%), and the Main view of a ZT6 may be cut from a wider
+# picture. Measuring something of known length with the ruler shows how far off the figure
+# is on this camera: the factor that makes that measurement come out right is saved and used.
+def solve_fov_factor(view, kind, a, b, true_m):
+    """The factor k for the field of view (hfov_1x * k) that makes this ruler measurement read
+    true_m metres; None when no factor in CALIBRATE_RANGE does (taps not on the floor, a wrong
+    height, or too far away)."""
+    fn = {"ground": ground_length, "height": upright_height}[kind]
+
+    def off(k):
+        got = fn(view.changed(hfov_1x=view.hfov_1x * k), a, b)
+        return None if got is None or got <= 0 else got - true_m
+
+    lo, hi = CALIBRATE_RANGE
+    ks = [lo + (hi - lo) * i / 50 for i in range(51)]
+    offs = [off(k) for k in ks]
+    for (k1, f1), (k2, f2) in zip(zip(ks, offs), zip(ks[1:], offs[1:])):
+        if f1 is None or f2 is None:
+            continue
+        if f1 == 0:
+            return k1
+        if f1 * f2 < 0:                         # it crosses the true length here: narrow it down
+            for _ in range(40):
+                km = (k1 + k2) / 2
+                fm = off(km)
+                if fm is None:
+                    break
+                if f1 * fm <= 0:
+                    k2 = km
+                else:
+                    k1, f1 = km, fm
+            return (k1 + k2) / 2
+    return None

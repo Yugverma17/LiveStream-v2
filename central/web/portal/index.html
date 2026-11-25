@@ -312,6 +312,14 @@
           </div>
           <div style="font-size:10px;color:var(--dim);margin-top:6px;line-height:1.4;" id="measure-hint"></div>
           <div style="font-size:12px;margin-top:4px;font-family:'JetBrains Mono',monospace;color:var(--g4);" id="measure-last"></div>
+          <!-- lens calibration: after a ruler reading of something of known length -->
+          <div id="measure-cal-row" style="display:none;gap:6px;align-items:center;margin-top:6px;">
+            <input class="field-input" type="number" id="measure-cal-true" min="0.05" max="1000" step="0.01" placeholder="Real length, m" style="flex:1;">
+            <button class="gimbal-zoom-btn" onclick="calibrateLens()">Calibrate</button>
+          </div>
+          <div style="font-size:10px;color:var(--dim);margin-top:4px;line-height:1.4;" id="measure-cal-msg"></div>
+          <div style="font-size:10px;color:var(--dim);margin-top:4px;line-height:1.4;"><span id="measure-lens"></span>
+            <button class="gimbal-zoom-btn" id="measure-cal-reset" onclick="resetLensCalibration()" style="display:none;padding:2px 8px;margin-left:6px;">Reset</button></div>
           <div style="font-size:10px;color:var(--dim);margin-top:4px;line-height:1.4;">Zoom in and look down steeply for the best sizes. Flat ground is assumed.</div>
         </div>
 

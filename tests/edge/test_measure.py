@@ -132,7 +132,8 @@ def test_measuring_is_off_until_switched_on_and_says_what_it_still_needs(client)
     post(client, "set_measure", {"height": 60})
     m = get(client, "get_measure").json()
     assert m["ready"] and m["reason"] is None
-    assert m["using"] == {"height": 60.0, "pitch": -45, "zoom": 1.0, "model": "ZR10", "view": None}
+    assert m["using"] == {"height": 60.0, "pitch": -45, "zoom": 1.0, "model": "ZR10", "view": None,
+                          "lens": {"factor": 1.0, "from": 0}}
     assert get(client, "get_config").json()["measure"] == {"on": True, "height_source": "manual", "height": 60.0}
 
 
@@ -232,7 +233,8 @@ def test_which_camera_and_which_view(client):
     assert get(client, "get_measure").json()["using"]["zoom"] == 3.0
     camera(client, model="ZT6", zoom=3.0, view="thermal")                  # thermal doesn't zoom
     assert get(client, "get_measure").json()["using"] == {"height": 60.0, "pitch": -45, "zoom": 1.0,
-                                                          "model": "ZT6", "view": "thermal"}
+                                                          "model": "ZT6", "view": "thermal",
+                                                          "lens": {"factor": 1.0, "from": 0}}
     post(client, "set_config", {"camera_model": "ZR10"})                   # picked in the portal: wins
     assert get(client, "get_measure").json()["using"]["model"] == "ZR10"
 
@@ -322,3 +324,84 @@ def test_a_floor_point_just_inside_the_limit_also_says_too_far(client):
 def test_reach_is_about_14_times_the_camera_height():
     assert measure.floor_reach(View(0.25, 0, 71.5)) == pytest.approx(3.58, abs=0.01)
     assert measure.floor_reach(View(30, -45, 71.5)) == pytest.approx(429, abs=1)
+
+
+# ---------------------------------------------------------------- lens calibration
+def tap(p):
+    return {"x": p[0], "y": p[1]}
+
+
+def real_world(client, k_true=1.04, height=1.0, pitch=-20, zoom=1.0, model="ZR10", view=None):
+    """The camera's real field of view is k_true times SIYI's figure: what it really shows."""
+    post(client, "set_measure", {"on": True, "height": height})
+    camera(client, pitch=pitch, zoom=zoom, model=model, **({"view": view} if view else {}))
+    base = measure.HFOV_1X[(model, view)]
+    return View(height, pitch, base * k_true, zoom)
+
+
+def test_one_known_length_calibrates_the_lens_and_later_measurements_come_out_right(client):
+    real = real_world(client)
+    a, b = project(real, 3.0, -0.5, 1.0), project(real, 3.0, 0.5, 1.0)    # 1 m across, 3 m ahead
+    before = post(client, "measure_points", {"kind": "ground", "a": tap(a), "b": tap(b)}).json()
+    assert before["value"] != pytest.approx(1.0, abs=0.02)                 # off with SIYI's figure
+    r = post(client, "measure_calibrate", {"kind": "ground", "a": tap(a), "b": tap(b), "true_length": 1.0}).json()
+    assert r["ok"] and r["this"] == pytest.approx(1.04, abs=0.002) and r["from"] == 1
+    c, d = project(real, 2.0, 0.2, 1.0), project(real, 2.6, 0.2, 1.0)    # something else: 0.6 m deep
+    after = post(client, "measure_points", {"kind": "ground", "a": tap(c), "b": tap(d)}).json()
+    assert after["value"] == pytest.approx(0.6, abs=0.01)
+    assert get(client, "get_measure").json()["using"]["lens"] == {"factor": pytest.approx(1.04, abs=0.002), "from": 1}
+
+
+def test_a_height_measurement_calibrates_too_and_the_middle_of_several_is_used(client):
+    real = real_world(client, k_true=0.95, pitch=-12)                     # tops in the picture
+    for dist, tall, true_k in ((2.0, 0.8, None), (3.0, 0.9, None), (2.5, 0.5, None)):
+        foot, top = project(real, dist, 0.1, 1.0), project(real, dist, 0.1, 1.0 - tall)
+        r = post(client, "measure_calibrate", {"kind": "height", "a": tap(foot), "b": tap(top),
+                                               "true_length": tall}).json()
+        assert r["ok"] and r["this"] == pytest.approx(0.95, abs=0.003)
+    assert r["from"] == 3
+    foot, top = project(real, 2.2, -0.3, 1.0), project(real, 2.2, -0.3, 0.3)
+    assert post(client, "measure_points", {"kind": "height", "a": tap(foot), "b": tap(top)}).json()["value"] ==         pytest.approx(0.7, abs=0.01)
+
+
+def test_a_measurement_that_cannot_match_is_refused_and_nothing_is_kept(client):
+    real = real_world(client)
+    a, b = project(real, 3.0, -0.5, 1.0), project(real, 3.0, 0.5, 1.0)
+    r = post(client, "measure_calibrate", {"kind": "ground", "a": tap(a), "b": tap(b), "true_length": 3.0}).json()
+    assert not r["ok"] and "can't be matched" in r["reason"]              # 3x off: not the lens
+    assert get(client, "get_measure").json()["using"]["lens"]["from"] == 0
+    assert post(client, "measure_calibrate", {"kind": "ground", "a": tap(a), "b": tap(b)}).status_code == 400
+
+
+def test_calibration_is_per_camera_and_view_and_reset_forgets_it(client):
+    real = real_world(client, model="ZT6", view="wide", zoom=1.8)
+    a, b = project(real, 3.0, -0.5, 1.0), project(real, 3.0, 0.5, 1.0)
+    assert post(client, "measure_calibrate", {"kind": "ground", "a": tap(a), "b": tap(b), "true_length": 1.0}).json()["ok"]
+    camera(client, pitch=-20, zoom=1.0, model="ZT6", view="wide")         # digital zoom: same factor
+    assert get(client, "get_measure").json()["using"]["lens"]["from"] == 1
+    camera(client, pitch=-20, zoom=1.0, model="ZT6", view="thermal")      # another picture: its own
+    assert get(client, "get_measure").json()["using"]["lens"]["from"] == 0
+    post(client, "measure_calibrate", {"reset": True})
+    camera(client, pitch=-20, zoom=1.0, model="ZT6", view="wide")
+    assert get(client, "get_measure").json()["using"]["lens"] == {"factor": 1.0, "from": 0}
+
+
+def test_zr10_optical_zoom_uses_calibrations_made_at_about_the_same_zoom(client):
+    real = real_world(client, k_true=1.03, zoom=1.0)
+    a, b = project(real, 3.0, -0.5, 1.0), project(real, 3.0, 0.5, 1.0)
+    post(client, "measure_calibrate", {"kind": "ground", "a": tap(a), "b": tap(b), "true_length": 1.0})
+    real10 = real_world(client, k_true=0.97, zoom=10.0)
+    a, b = project(real10, 2.75, -0.05, 1.0), project(real10, 2.75, 0.05, 1.0)   # in the narrow 10x picture
+    r = post(client, "measure_calibrate", {"kind": "ground", "a": tap(a), "b": tap(b), "true_length": 0.1}).json()
+    assert r["factor"] == pytest.approx(0.97, abs=0.003) and r["from"] == 1   # only the 10x one
+    camera(client, pitch=-20, zoom=1.0)
+    assert get(client, "get_measure").json()["using"]["lens"]["factor"] == pytest.approx(1.03, abs=0.003)
+
+
+def test_calibrated_lens_gives_a_smaller_plus_minus(client):
+    real = real_world(client, k_true=1.0)
+    a, b = project(real, 3.0, -0.5, 1.0), project(real, 3.0, 0.5, 1.0)
+    plain = post(client, "measure_points", {"kind": "ground", "a": tap(a), "b": tap(b)}).json()["err"]
+    for _ in range(2):
+        post(client, "measure_calibrate", {"kind": "ground", "a": tap(a), "b": tap(b), "true_length": 1.0})
+    assert post(client, "measure_points", {"kind": "ground", "a": tap(a), "b": tap(b)}).json()["err"] < plain

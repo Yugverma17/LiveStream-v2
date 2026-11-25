@@ -19,6 +19,8 @@ MIN_HEIGHT_M, MAX_HEIGHT_M = 0.1, 500.0      # typed in: the CAMERA's height (0.
 MIN_DRONE_M = 2.0                           # from the drone: lower than this it is on the ground
 STALE_S = 5.0                               # camera angle / drone height older than this: not used
 KINDS = ("ground", "height")
+CAL_KEPT = 10                               # calibration measurements kept per camera and view
+CAL_ZOOM_NEAR = 1.3                         # ZR10 optical zoom: use ones made within this zoom ratio
 PROBLEM_MAX = 200                           # the remote's "why no height", at most this long
 
 
@@ -56,8 +58,33 @@ class Measurer:
             return None
         return drone.get("problem")
 
-    def view(self, cam, frame=None, now=None):
-        """(View, None, what it is built from), or (None, why not, {})."""
+    # ------------------------------------------------------------ lens calibration
+    def calibrations(self, cam):
+        """{"<model>/<view>": [{"k", "zoom", "ts"}, ...]} kept for this camera."""
+        cal = (self.store.config(cam) or {}).get("measure_cal")
+        return cal if isinstance(cal, dict) else {}
+
+    def factor(self, cam, model, picture, zoom):
+        """(field-of-view factor, how many measurements it comes from) for this camera, view and
+        zoom; (1.0, 0) when not calibrated. The middle one of them (one bad try doesn't count).
+        A ZT6 only zooms digitally, which scales exactly: one factor fits every zoom; the ZR10's
+        optical zoom may not: there, ones made at about this zoom come first."""
+        samples = [s for s in self.calibrations(cam).get(_cal_key(model, picture), [])
+                   if isinstance(s, dict) and isinstance(s.get("k"), (int, float))]
+        if model == "ZR10":
+            near = [s for s in samples
+                    if abs(math.log(max(1.0, float(s.get("zoom") or 1.0)) / zoom)) <= math.log(CAL_ZOOM_NEAR)]
+            samples = near or samples
+        if not samples:
+            return 1.0, 0
+        ks = sorted(float(s["k"]) for s in samples)
+        mid = len(ks) // 2
+        k = ks[mid] if len(ks) % 2 else (ks[mid - 1] + ks[mid]) / 2
+        return k, len(ks)
+
+    def view(self, cam, frame=None, now=None, calibrated=True):
+        """(View, None, what it is built from), or (None, why not, {}). calibrated=False: with
+        SIYI's lens figure as it is (for working out a calibration)."""
         now = time.time() if now is None else now
         s = self.settings(cam)
         if not s["on"]:
@@ -86,10 +113,12 @@ class Measurer:
         if s["height_source"] == "drone" and height < MIN_DRONE_M:
             return None, f"The drone is too low to measure (under {MIN_DRONE_M:g} m)", {}
         w, h = frame or (1920, 1080)
+        k, n = self.factor(cam, model, picture, zoom) if calibrated else (1.0, 0)
         using = {"height": round(float(height), 2), "pitch": st["pitch"], "zoom": zoom, "model": model,
-                 "view": picture}
+                 "view": picture, "lens": {"factor": round(k, 4), "from": n}}
         err = measure.HEIGHT_ERR_M if s["height_source"] == "drone" else measure.typed_height_err(height)
-        return measure.View(height, st["pitch"], hfov, zoom, w, h, err), None, using
+        fov_err = measure.FOV_ERR_CALIBRATED if n >= 2 else measure.FOV_ERR
+        return measure.View(height, st["pitch"], hfov * k, zoom, w, h, err, fov_err), None, using
 
     def annotate(self, cam, detections):
         """The detections with a "size" on each box that can be measured (measuring on)."""
@@ -157,7 +186,46 @@ def build(store, live, measurer):
             return {"ok": False, "reason": _why_not(view, data["kind"], a, b)}
         return {"ok": True, "kind": data["kind"], "using": using, **got}
 
+    @r.post("/measure_calibrate")
+    def measure_calibrate(data=Depends(json_body)):
+        """Lens calibration: a ruler measurement (as for /measure_points) of something whose real
+        length is known ("true_length", metres): the field-of-view factor that makes it right is
+        kept for this camera and view. {"reset": true}: forget them all for this camera."""
+        data = data or {}
+        cam = cam_of(data)
+        if data.get("reset"):
+            store.update_config(cam, {"measure_cal": {}})
+            return {"ok": True, "factor": 1.0, "from": 0}
+        if data.get("kind") not in KINDS:
+            error(400, f"kind: {', '.join(KINDS)}")
+        a, b = _point(data.get("a")), _point(data.get("b"))
+        true_m = _number(data.get("true_length"))
+        if a is None or b is None:
+            error(400, "a and b: x and y, 0..1")
+        if true_m is None or not 0.05 <= true_m <= 1000:
+            error(400, "true_length: the real length in metres (0.05 to 1000)")
+        w, h = _number(data.get("w")), _number(data.get("h"))
+        frame = (w, h) if w and h and w > 0 and h > 0 else None
+        view, reason, using = measurer.view(cam, frame, calibrated=False)
+        if view is None:
+            return {"ok": False, "reason": reason}
+        k = measure.solve_fov_factor(view, data["kind"], a, b, true_m)
+        if k is None:
+            return {"ok": False, "reason": "That measurement can't be matched to the real length: check both taps "
+                                           "are on the floor (Height: floor first), the camera height is right, and "
+                                           "the object is within reach"}
+        key = _cal_key(using["model"], using["view"])
+        cal = measurer.calibrations(cam)
+        cal[key] = (cal.get(key, []) + [{"k": round(k, 5), "zoom": using["zoom"], "ts": time.time()}])[-CAL_KEPT:]
+        store.update_config(cam, {"measure_cal": cal})
+        factor, n = measurer.factor(cam, using["model"], using["view"], using["zoom"])
+        return {"ok": True, "this": round(k, 4), "factor": round(factor, 4), "from": n, "key": key}
+
     return r
+
+
+def _cal_key(model, picture):
+    return f"{model}/{picture or 'main'}"
 
 
 def _why_not(view, kind, a, b):

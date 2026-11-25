@@ -6,6 +6,7 @@
 let measureInfo={};        // camera id -> last get_measure answer
 let rulerKind=null;        // 'ground' / 'height' while the ruler waits for taps, else null
 let rulerPoints=[];        // taps so far: {nx,ny,x,y}
+let lastRuler=null;        // the last ruler measurement that worked: {camId,kind,a,b,w,h} (to calibrate)
 const RULER_HINTS={ground:'Tap the two ends of the object, both where it touches the ground',
   height:'Tap where the object touches the ground, then tap its top'};
 const RULER_MARKS_MS=30000;   // the camera moves on: marks don't stay on the picture for long
@@ -65,6 +66,13 @@ function showMeasure(){
     st.textContent=on?(m.reason||''):'';
     st.style.color='var(--amber,#f5a623)';
   }
+  const lens=(m.using||{}).lens||{};
+  const cal=document.getElementById('measure-lens');
+  if(cal)cal.textContent=!m.ready?'':Number(lens.from)>0
+    ?`Lens: calibrated ×${Number(lens.factor).toFixed(3)} (from ${Number(lens.from)} measurement${Number(lens.from)>1?'s':''})`
+    :'Lens: not calibrated yet (SIYI\'s figure, ±5%)';
+  document.getElementById('measure-cal-reset').style.display=Number(lens.from)>0?'inline-block':'none';
+  document.getElementById('measure-cal-row').style.display=lastRuler&&lastRuler.camId===selectedCamId?'flex':'none';
   document.querySelectorAll('#measure-tools [data-ruler]').forEach(b=>b.classList.toggle('pressed',b.dataset.ruler===rulerKind));
   document.getElementById('measure-hint').textContent=rulerKind?RULER_HINTS[rulerKind]
     :'Sizes show on detected objects. For anything else, pick a ruler and tap the video.';
@@ -143,10 +151,45 @@ async function sendRuler(camId,wrap,kind,pts,vw,vh){
     const r=await fetch(edgeUrl(`measure_points`),{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({camera_id:camId,kind:kind,a:{x:a.nx,y:a.ny},b:{x:b.nx,y:b.ny},w:vw,h:vh})});
     const m=await r.json();
-    if(r.ok&&m.ok)text=fmtMetres(m.value)+fmtErr(m.err);
-    else if(m.reason)text=String(m.reason);
+    if(r.ok&&m.ok){
+      text=fmtMetres(m.value)+fmtErr(m.err);
+      lastRuler={camId:camId,kind:kind,a:{x:a.nx,y:a.ny},b:{x:b.nx,y:b.ny},w:vw,h:vh,value:m.value};
+    }else if(m.reason)text=String(m.reason);
   }catch(e){}
   label.textContent=text;
   const last=document.getElementById('measure-last');
   if(last)last.textContent=(kind==='height'?'Height: ':'Length: ')+text;
+  showMeasure();                      // the "real length" box for calibrating shows after a reading
+}
+
+// ── lens calibration ── measure something of known length with the ruler, type its real
+// length: the server works out how far off the lens figure is on this camera and keeps it
+async function calibrateLens(){
+  const r0=lastRuler;
+  const cam=selectedCamId;
+  const input=document.getElementById('measure-cal-true');
+  const msg=document.getElementById('measure-cal-msg');
+  const trueM=parseFloat(input.value);
+  if(!r0||r0.camId!==cam){msg.textContent='Measure something first with the ruler';return;}
+  if(!Number.isFinite(trueM)||trueM<0.05||trueM>1000){msg.textContent='Type its real length in metres, e.g. 0.45';return;}
+  msg.textContent='Calibrating…';
+  try{
+    const r=await fetch(edgeUrl(`measure_calibrate`),{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({camera_id:cam,kind:r0.kind,a:r0.a,b:r0.b,w:r0.w,h:r0.h,true_length:trueM})});
+    const m=await r.json();
+    if(r.ok&&m.ok){
+      msg.textContent=`Saved: this one ×${Number(m.this).toFixed(3)}; the lens now uses ×${Number(m.factor).toFixed(3)} (from ${Number(m.from)}). Do 3-5 at different distances.`;
+      input.value='';lastRuler=null;
+    }else msg.textContent=String(m.reason||m.error||'Could not calibrate');
+  }catch(e){msg.textContent='Could not calibrate';}
+  fetchMeasure();
+}
+async function resetLensCalibration(){
+  if(!confirm('Forget the lens calibration for this drone\'s camera?'))return;
+  try{
+    await fetch(edgeUrl(`measure_calibrate`),{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({camera_id:selectedCamId,reset:true})});
+  }catch(e){}
+  document.getElementById('measure-cal-msg').textContent='Calibration forgotten';
+  fetchMeasure();
 }

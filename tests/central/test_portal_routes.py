@@ -407,3 +407,12 @@ def test_measure_status_says_up_when_the_camera_looks_up_and_asks_to_tilt_down(c
     js = central.http.get("/portal/js/measure.js").text
     assert "const down=-Number(u.pitch);" in js and "° UP" in js and "Math.abs(Number(u.pitch))" not in js
     assert "if(down<MEASURE_GOOD_DOWN_DEG)" in js and "tilt the camera down" in js
+
+
+def test_lens_calibration_box_after_a_ruler_reading(central):
+    page = central.http.get("/portal/").text
+    js = central.http.get("/portal/js/measure.js").text
+    assert 'id="measure-cal-row"' in page and 'onclick="calibrateLens()"' in page
+    assert 'onclick="resetLensCalibration()"' in page
+    assert "edgeUrl(`measure_calibrate`)" in js and "true_length:trueM" in js
+    assert "lastRuler={camId:camId" in js
