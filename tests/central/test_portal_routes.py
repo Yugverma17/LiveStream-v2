@@ -401,3 +401,9 @@ def test_measure_switch_sizes_on_boxes_and_the_ruler(central):
     assert '<option value="manual">Typed in here</option>' in page and 'id="measure-drone-note"' in page
     measure = central.http.get("/portal/js/measure.js").text
     assert "?." not in measure and "??" not in measure                  # the MK15's old browser
+
+
+def test_measure_status_says_up_when_the_camera_looks_up_and_asks_to_tilt_down(central):
+    js = central.http.get("/portal/js/measure.js").text
+    assert "const down=-Number(u.pitch);" in js and "° UP" in js and "Math.abs(Number(u.pitch))" not in js
+    assert "if(down<MEASURE_GOOD_DOWN_DEG)" in js and "tilt the camera down" in js

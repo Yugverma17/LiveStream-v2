@@ -9,6 +9,7 @@ let rulerPoints=[];        // taps so far: {nx,ny,x,y}
 const RULER_HINTS={ground:'Tap the two ends of the object, both where it touches the ground',
   height:'Tap where the object touches the ground, then tap its top'};
 const RULER_MARKS_MS=30000;   // the camera moves on: marks don't stay on the picture for long
+const MEASURE_GOOD_DOWN_DEG=10;  // looking down less than this: most of the picture is above the ground
 
 function measureOn(camId){const m=measureInfo[camId];return !!(m&&m.on);}
 function fmtMetres(v){v=Number(v);if(!Number.isFinite(v))return '';return (v<10?v.toFixed(2):v.toFixed(1))+' m';}
@@ -50,8 +51,16 @@ function showMeasure(){
   const st=document.getElementById('measure-status');
   if(m.ready){
     const u=m.using||{};
-    st.textContent=`Ready · camera ${Number(u.height)<10?Number(u.height).toFixed(2):Number(u.height).toFixed(1)} m up · camera ${Math.abs(Number(u.pitch)).toFixed(0)}° down · zoom ${Number(u.zoom).toFixed(1)}x`;
+    const down=-Number(u.pitch);                 // the gimbal's pitch: negative looks down
+    const aim=down>=0?`${down.toFixed(0)}° down`:`${(-down).toFixed(0)}° UP`;
+    st.textContent=`Ready · camera ${Number(u.height)<10?Number(u.height).toFixed(2):Number(u.height).toFixed(1)} m up · camera ${aim} · zoom ${Number(u.zoom).toFixed(1)}x`;
     st.style.color='var(--g4)';
+    // looking level or up, only the bottom of the picture (if anything) reaches the ground: say so,
+    // or objects just get no size and it looks broken
+    if(down<MEASURE_GOOD_DOWN_DEG){
+      st.textContent+=` · tilt the camera down (${MEASURE_GOOD_DOWN_DEG}°+): only things whose bottom is below the picture's middle can be measured`;
+      st.style.color='var(--amber,#f5a623)';
+    }
   }else{
     st.textContent=on?(m.reason||''):'';
     st.style.color='var(--amber,#f5a623)';
