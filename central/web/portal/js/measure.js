@@ -8,7 +8,8 @@ let rulerKind=null;        // 'ground' / 'height' while the ruler waits for taps
 let rulerPoints=[];        // taps so far: {nx,ny,x,y}
 let lastRuler=null;        // the last ruler measurement that worked: {camId,kind,a,b,w,h} (to calibrate)
 const RULER_HINTS={ground:'Tap the two ends of the object, both where it touches the ground',
-  height:'Tap where the object touches the ground, then tap its top'};
+  height:'Tap where the object touches the ground, then tap its top',
+  locate:'Tap where the object touches the ground: how far it is from the drone, and its lat/long'};
 const RULER_MARKS_MS=30000;   // the camera moves on: marks don't stay on the picture for long
 const MEASURE_GOOD_DOWN_DEG=10;  // looking down less than this: most of the picture is above the ground
 
@@ -20,8 +21,9 @@ function fmtErr(v){v=Number(v);return Number.isFinite(v)?' ±'+v.toFixed(2):'';}
 function sizeText(b){
   const s=b&&b.size;
   if(!s||!measureOn(selectedCamId))return '';
-  const w=fmtMetres(s.across), h=fmtMetres(s.tall);
-  return w&&h?` · W ${w}${fmtErr(s.across_err)} · H ${h}${fmtErr(s.tall_err)}`:'';
+  const w=fmtMetres(s.across), h=fmtMetres(s.tall), d=Number(s.dist);
+  const away=Number.isFinite(d)?` · ${d<10?d.toFixed(1):d.toFixed(0)} m away`:'';
+  return w&&h?` · W ${w}${fmtErr(s.across_err)} · H ${h}${fmtErr(s.tall_err)}${away}`:'';
 }
 
 async function fetchMeasure(){
@@ -47,6 +49,13 @@ function showMeasure(){
   document.getElementById('measure-source').value=fromDrone?'drone':'manual';
   document.getElementById('measure-height-row').style.display=fromDrone?'none':'flex';
   document.getElementById('measure-drone-note').style.display=fromDrone?'block':'none';
+  // the drone's own GPS position (comes with its height): where located points are worked out from
+  const gps=document.getElementById('measure-gps');
+  const p=m.drone_position;
+  gps.style.display=fromDrone?'block':'none';
+  document.getElementById('measure-gps-text').textContent=!p?'Drone GPS: no position yet'
+    :`Drone GPS: ${fmtLatLon(p.lat,p.lon)}`+(p.heading!=null?` · nose ${fmtBearing(p.heading)}`:' · no compass heading');
+  document.getElementById('measure-yaw-flip').checked=!!m.yaw_flipped;
   const h=document.getElementById('measure-height');
   if(document.activeElement!==h&&m.height!=null)h.value=m.height;
   const st=document.getElementById('measure-status');
@@ -90,6 +99,11 @@ async function setMeasure(changes){
   }catch(e){}
   fetchMeasure();
 }
+function fmtLatLon(lat,lon){lat=Number(lat);lon=Number(lon);
+  return Number.isFinite(lat)&&Number.isFinite(lon)?lat.toFixed(6)+', '+lon.toFixed(6):'';}
+function fmtBearing(b){b=Number(b);if(!Number.isFinite(b))return '';
+  return ['N','NE','E','SE','S','SW','W','NW'][Math.floor(((b%360)+360+22.5)%360/45)]+' '+b.toFixed(0)+'°';}
+function onYawFlip(v){setMeasure({yaw_flipped:!!v});}
 function toggleMeasure(){setMeasure({on:!measureOn(selectedCamId)});}
 function onMeasureSource(v){setMeasure({height_source:v==='drone'?'drone':'manual'});}
 function onMeasureHeight(v){
@@ -132,6 +146,12 @@ function rulerTap(camId,video,cssX,cssY){
   if(rulerPoints.length===0)clearRulerMarks(camId);
   rulerPoints.push({nx:nx,ny:ny,x:cssX,y:cssY});
   rulerMark(wrap,'ruler-dot',cssX,cssY);
+  if(rulerKind==='locate'){              // one tap is enough: where it stands
+    const pt=rulerPoints[0];
+    rulerPoints=[];
+    sendLocate(camId,wrap,pt,vw,vh);
+    return true;
+  }
   if(rulerPoints.length===2){
     const pts=rulerPoints;
     rulerPoints=[];
@@ -153,6 +173,10 @@ async function sendRuler(camId,wrap,kind,pts,vw,vh){
     const m=await r.json();
     if(r.ok&&m.ok){
       text=fmtMetres(m.value)+fmtErr(m.err);
+      if(kind==='height'&&Number.isFinite(Number(m.top_below))){
+        const below=Number(m.top_below);
+        text+=` · its top is ${fmtMetres(Math.abs(below))} ${below>=0?'below':'ABOVE'} the drone, ${fmtMetres(m.horizontal)} away`;
+      }
       lastRuler={camId:camId,kind:kind,a:{x:a.nx,y:a.ny},b:{x:b.nx,y:b.ny},w:vw,h:vh,value:m.value};
     }else if(m.reason)text=String(m.reason);
   }catch(e){}
@@ -160,6 +184,49 @@ async function sendRuler(camId,wrap,kind,pts,vw,vh){
   const last=document.getElementById('measure-last');
   if(last)last.textContent=(kind==='height'?'Height: ':'Length: ')+text;
   showMeasure();                      // the "real length" box for calibrating shows after a reading
+}
+
+// ── locate: one point on the ground -> how far from the drone, which way, its lat/long ──
+async function sendLocate(camId,wrap,pt,vw,vh){
+  const label=rulerMark(wrap,'ruler-label',pt.x,pt.y-18);
+  label.textContent='locating…';
+  const box=document.getElementById('measure-locate');
+  box.replaceChildren();
+  let short='no reading';
+  try{
+    const r=await fetch(edgeUrl(`measure_locate`),{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({camera_id:camId,point:{x:pt.nx,y:pt.ny},w:vw,h:vh})});
+    const m=await r.json();
+    if(r.ok&&m.ok){
+      short=fmtMetres(m.horizontal)+' away';
+      const line=t=>{const d=document.createElement('div');d.textContent=t;box.appendChild(d);return d;};
+      line(`Horizontal: ${fmtMetres(m.horizontal)}${fmtErr(m.horizontal_err)} along the ground`);
+      line(`Vertical: ${fmtMetres(m.vertical)}${fmtErr(m.vertical_err)} below the drone`);
+      line(`Straight line: ${fmtMetres(m.straight)}${fmtErr(m.straight_err)}`);
+      if(Number.isFinite(Number(m.lat))){
+        line(`Direction: ${fmtBearing(m.bearing)} from the drone`);
+        const obj=fmtLatLon(m.lat,m.lon);
+        const row=line(`Object: ${obj} ±${Number(m.pos_err).toFixed(0)} m `);
+        locateLinks(row,obj,Number(m.lat),Number(m.lon));
+        if(m.drone){const dr=line(`Drone: ${fmtLatLon(m.drone.lat,m.drone.lon)} `);
+          locateLinks(dr,fmtLatLon(m.drone.lat,m.drone.lon),Number(m.drone.lat),Number(m.drone.lon));}
+      }else if(m.no_position){
+        const d=line(String(m.no_position));d.style.color='var(--amber,#f5a623)';
+      }
+    }else if(m.reason){short=String(m.reason);box.textContent=short;}
+  }catch(e){}
+  label.textContent=short;
+}
+// "copy" and "map" after a lat/long (built from numbers only)
+function locateLinks(row,text,lat,lon){
+  if(!Number.isFinite(lat)||!Number.isFinite(lon))return;
+  const copy=document.createElement('button');
+  copy.className='gimbal-zoom-btn';copy.style.padding='0 6px';copy.textContent='copy';
+  copy.onclick=()=>{navigator.clipboard&&navigator.clipboard.writeText(text);copy.textContent='copied';};
+  const map=document.createElement('a');
+  map.href=`https://www.google.com/maps?q=${lat.toFixed(7)},${lon.toFixed(7)}`;
+  map.target='_blank';map.rel='noopener noreferrer';map.textContent='map';map.style.marginLeft='6px';map.style.color='inherit';
+  row.append(copy,map);
 }
 
 // ── lens calibration ── measure something of known length with the ruler, type its real

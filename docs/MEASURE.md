@@ -7,6 +7,12 @@ server. On:
 - the ruler measures anything else: **Length / width** = tap two points on the ground,
   **Height** = tap where the object touches the ground, then its top.
 
+- **Locate** = tap where an object touches the ground: how far it is from the drone along the
+  ground (horizontal), how far below the drone (vertical) and in a straight line, each with
+  `±`; with "Read from the drone" also its direction, the drone's and the object's
+  latitude/longitude (copy, open in Google Maps). Detection boxes show how far away they are;
+  the Height ruler also says how far below the drone the top is.
+
 ## How it works
 
 A point of the picture is a line of sight from the camera. Where that line meets the ground
@@ -48,6 +54,27 @@ Known limits:
 - ZT6: Main and Thermal views only (not Both). Its thermal field of view (32.9°) is worked
   out from the 13 mm lens, not from SIYI's spec. If the Thermal picture has black bars in the
   stream, sizes there will be wrong: check with something of known size.
+
+## Where a point is (Locate): distances and latitude/longitude
+
+The ground point is found as above; its distance along the ground is the horizontal distance,
+the drone's height the vertical one (flat ground), and the two make the straight line.
+
+For latitude/longitude the drone's position message also carries its GPS position and compass
+heading (the remote already reads it for the height, "Read from the drone" only). The camera
+faces the drone's heading turned by the gimbal's left/right angle: SIYI counts that from the
+drone's nose, a turn to the LEFT as plus (ArduPilot's SIYI driver turns the sign round for the
+same reason), so camera bearing = heading - yaw. The point's own left/right in the picture adds
+to that, and the drone's position is moved that far along the ground that way.
+
+Assumed errors (`measure.py`, not measured yet): GPS ±2.5 m, compass ±3°, gimbal ±1°. With the
+distance's own `±` that makes about ±5 m at 60 m away, more further out. Not shown when the GPS
+has no fix (0, 0) or the flight controller sends no heading (the portal says which).
+
+**First check on a real drone** (the gimbal's sign may differ per camera or firmware): turn
+the camera clearly to the right of the drone's nose, Locate something you can find on Google
+Maps. If the point lands on the mirror side (left of the nose), tick "Camera turns the other
+way" under Measure; it is kept per drone.
 
 ## Drone height from the drone ("Read from the drone")
 

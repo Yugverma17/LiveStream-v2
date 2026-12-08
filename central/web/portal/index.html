@@ -309,9 +309,18 @@
           <div style="display:flex;gap:6px;margin-top:8px;" id="measure-tools">
             <button class="gimbal-zoom-btn" style="flex:1" data-ruler="ground" onclick="startRuler('ground')">Length / width</button>
             <button class="gimbal-zoom-btn" style="flex:1" data-ruler="height" onclick="startRuler('height')">Height</button>
+            <button class="gimbal-zoom-btn" style="flex:1" data-ruler="locate" onclick="startRuler('locate')">Locate</button>
           </div>
           <div style="font-size:10px;color:var(--dim);margin-top:6px;line-height:1.4;" id="measure-hint"></div>
           <div style="font-size:12px;margin-top:4px;font-family:'JetBrains Mono',monospace;color:var(--g4);" id="measure-last"></div>
+          <!-- Locate: distances from the drone and lat/long of one tapped ground point -->
+          <div style="font-size:11px;margin-top:4px;font-family:'JetBrains Mono',monospace;color:var(--g4);line-height:1.5;" id="measure-locate"></div>
+          <div id="measure-gps" style="display:none;font-size:10px;color:var(--dim);margin-top:6px;line-height:1.4;">
+            <div id="measure-gps-text" style="font-family:'JetBrains Mono',monospace;"></div>
+            <label style="display:flex;gap:6px;align-items:center;margin-top:2px;cursor:pointer;">
+              <input type="checkbox" id="measure-yaw-flip" onchange="onYawFlip(this.checked)">
+              Camera turns the other way (located points land mirrored left/right)</label>
+          </div>
           <!-- lens calibration: after a ruler reading of something of known length -->
           <div id="measure-cal-row" style="display:none;gap:6px;align-items:center;margin-top:6px;">
             <input class="field-input" type="number" id="measure-cal-true" min="0.05" max="1000" step="0.01" placeholder="Real length, m" style="flex:1;">

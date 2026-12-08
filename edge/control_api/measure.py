@@ -150,7 +150,11 @@ def measure_points(view, kind, a, b):
     got = with_error(fn, view, [tuple(a), tuple(b)], TAP_ERR_PX)
     if got is None or got[0] <= 0:
         return None
-    return {"value": round(got[0], 2), "err": round(got[1], 2)}
+    out = {"value": round(got[0], 2), "err": round(got[1], 2)}
+    if kind == "height":                        # and where its top is from the drone
+        out["top_below"] = round(view.height - got[0], 2)   # negative: the top is above the camera
+        out["horizontal"] = round(distance(view, tuple(a)), 2)
+    return out
 
 
 def box_size(view, box):
@@ -207,3 +211,73 @@ def solve_fov_factor(view, kind, a, b, true_m):
                     k1, f1 = km, fm
             return (k1 + k2) / 2
     return None
+
+
+# ---------------------------------------------------------------- where it is
+# A point on the ground is also somewhere on the map: from the drone's GPS position, the way
+# the camera faces (the drone's compass heading, turned by the gimbal's left/right angle) and
+# how far along the ground the point is. SIYI gimbals count yaw from the drone's nose, a turn
+# to the LEFT as plus (ArduPilot's SIYI driver turns its sign round for the same reason); a
+# camera that counts it the other way is set to "flipped" in the portal.
+GPS_ERR_M = 2.5             # the drone's GPS position (ASSUMED, a plain GPS without RTK)
+HEADING_ERR_DEG = 3.0       # the drone's compass heading (ASSUMED)
+YAW_ERR_DEG = 1.0           # the gimbal's left/right angle
+EARTH_R_M = 6371008.8       # mean radius: distances here are short, the earth is flat enough
+
+
+def camera_bearing(heading, yaw, flipped=False):
+    """Compass bearing the camera faces (degrees, 0 = north, clockwise): the drone's heading
+    turned by the gimbal's yaw (plus = left, unless flipped)."""
+    return (float(heading) + (float(yaw) if flipped else -float(yaw))) % 360.0
+
+
+def offset_position(lat, lon, bearing, metres):
+    """(lat, lon) `metres` along the ground from (lat, lon) towards `bearing` (degrees)."""
+    b = math.radians(bearing)
+    north, east = metres * math.cos(b), metres * math.sin(b)
+    lat2 = lat + math.degrees(north / EARTH_R_M)
+    lon2 = lon + math.degrees(east / (EARTH_R_M * math.cos(math.radians(lat))))
+    return lat2, (lon2 + 180.0) % 360.0 - 180.0
+
+
+def compass(bearing):
+    """'N', 'NE', ... for a bearing in degrees."""
+    return ("N", "NE", "E", "SE", "S", "SW", "W", "NW")[int((bearing % 360.0) + 22.5) // 45 % 8]
+
+
+def horizontal(view, point):
+    """Metres along the ground from under the drone to a point on the ground."""
+    return distance(view, point)
+
+
+def straight(view, point):
+    """Metres in a straight line from the camera to a point on the ground."""
+    d = distance(view, point)
+    return None if d is None else math.hypot(d, view.height)
+
+
+def locate(view, point, drone=None, yaw=None, flipped=False, px_err=TAP_ERR_PX):
+    """Where a point on the ground is from the drone: {"horizontal", "vertical", "straight",
+    each with "<name>_err"} in metres, and with the drone's position (`drone`: {"lat", "lon",
+    "heading"}) and the gimbal's yaw also {"bearing", "lat", "lon", "pos_err"} (pos_err: metres
+    the position may be off, any direction). None when the point isn't on the ground in reach."""
+    point = tuple(point)
+    if not reaches_floor(view, point, px_err):
+        return None
+    hz = with_error(horizontal, view, [point], px_err)
+    st = with_error(straight, view, [point], px_err)
+    if hz is None or st is None:
+        return None
+    out = {"horizontal": round(hz[0], 2), "horizontal_err": round(hz[1], 2),
+           "vertical": round(view.height, 2), "vertical_err": round(view.height_err, 2),
+           "straight": round(st[0], 2), "straight_err": round(st[1], 2)}
+    drone = drone or {}
+    if None in (drone.get("lat"), drone.get("lon"), drone.get("heading"), yaw):
+        return out
+    fwd, right = view.ground(*point)
+    bearing = (camera_bearing(drone["heading"], yaw, flipped) + math.degrees(math.atan2(right, fwd))) % 360.0
+    lat, lon = offset_position(drone["lat"], drone["lon"], bearing, hz[0])
+    across = hz[0] * math.radians(math.hypot(HEADING_ERR_DEG, YAW_ERR_DEG))   # the direction off
+    pos_err = math.sqrt(GPS_ERR_M ** 2 + hz[1] ** 2 + across ** 2)
+    out.update(bearing=round(bearing, 1), lat=round(lat, 7), lon=round(lon, 7), pos_err=round(pos_err, 1))
+    return out

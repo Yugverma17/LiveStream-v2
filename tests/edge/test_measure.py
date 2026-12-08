@@ -123,8 +123,9 @@ def camera(c, **status):
 
 def test_measuring_is_off_until_switched_on_and_says_what_it_still_needs(client):
     assert get(client, "get_measure").json() == {"on": False, "height_source": "manual", "height": None,
-                                                 "ready": False, "reason": "Measuring is off", "using": {},
-                                                 "drone_height": None}
+                                                 "yaw_flipped": False, "ready": False,
+                                                 "reason": "Measuring is off", "using": {},
+                                                 "drone_height": None, "drone_position": None}
     post(client, "set_measure", {"on": True})
     assert get(client, "get_measure").json()["reason"].startswith("Waiting for the camera's angle")
     camera(client)
@@ -134,7 +135,8 @@ def test_measuring_is_off_until_switched_on_and_says_what_it_still_needs(client)
     assert m["ready"] and m["reason"] is None
     assert m["using"] == {"height": 60.0, "pitch": -45, "zoom": 1.0, "model": "ZR10", "view": None,
                           "lens": {"factor": 1.0, "from": 0}}
-    assert get(client, "get_config").json()["measure"] == {"on": True, "height_source": "manual", "height": 60.0}
+    assert get(client, "get_config").json()["measure"] == {"on": True, "height_source": "manual", "height": 60.0,
+                                                           "yaw_flipped": False}
 
 
 def test_bad_settings_are_refused(client):
@@ -405,3 +407,96 @@ def test_calibrated_lens_gives_a_smaller_plus_minus(client):
     for _ in range(2):
         post(client, "measure_calibrate", {"kind": "ground", "a": tap(a), "b": tap(b), "true_length": 1.0})
     assert post(client, "measure_points", {"kind": "ground", "a": tap(a), "b": tap(b)}).json()["err"] < plain
+
+
+# ---------------------------------------------------------------- where a point is from the drone
+def test_a_ground_point_is_as_far_along_the_ground_below_and_in_a_straight_line_as_put_in():
+    v = View(50, -30, 71.5, zoom=2)
+    p = project(v, 80, 6, 50)
+    got = measure.locate(v, p)
+    assert got["horizontal"] == pytest.approx(math.hypot(80, 6), abs=0.01)
+    assert got["vertical"] == 50 and got["vertical_err"] == measure.HEIGHT_ERR_M
+    assert got["straight"] == pytest.approx(math.hypot(80, 6, 50), abs=0.01)
+    assert 0 < got["horizontal_err"] < 10 and "lat" not in got             # no drone position given
+
+
+@pytest.mark.parametrize("heading,yaw,flipped,want", [(0, 0, False, 0), (90, 0, False, 90), (90, 90, False, 0),
+                                                      (90, -30, False, 120), (90, 90, True, 180),
+                                                      (350, -20, False, 10)])
+def test_the_camera_faces_the_drones_heading_turned_by_the_gimbal_left_is_plus(heading, yaw, flipped, want):
+    assert measure.camera_bearing(heading, yaw, flipped) == pytest.approx(want)
+
+
+def test_a_point_right_of_the_picture_middle_lies_clockwise_of_where_the_camera_faces():
+    v = View(60, -45, 71.5)
+    drone = {"lat": 21.17, "lon": 72.83, "heading": 0}
+    middle, right = measure.locate(v, (0.5, 0.5), drone, yaw=0), measure.locate(v, (0.7, 0.5), drone, yaw=0)
+    assert middle["bearing"] == 0 and 0 < right["bearing"] < 45
+
+
+def test_lat_long_is_the_drones_moved_along_the_ground_towards_the_point():
+    v = View(60, -45, 71.5)                                    # the picture's middle is 60 m ahead
+    east = measure.locate(v, (0.5, 0.5), {"lat": 21.17, "lon": 72.83, "heading": 90}, yaw=0)
+    north = measure.locate(v, (0.5, 0.5), {"lat": 21.17, "lon": 72.83, "heading": 90}, yaw=90)
+    m_per_deg_lat = math.radians(1) * measure.EARTH_R_M
+    assert east["lat"] == pytest.approx(21.17, abs=1e-7)
+    assert (east["lon"] - 72.83) * m_per_deg_lat * math.cos(math.radians(21.17)) == pytest.approx(60, abs=0.05)
+    assert (north["lat"] - 21.17) * m_per_deg_lat == pytest.approx(60, abs=0.05) and north["lon"] == 72.83
+    # off by: the GPS, the distance and the direction (compass + gimbal) at 60 m, added up
+    assert measure.GPS_ERR_M < east["pos_err"] < 10
+
+
+def test_offset_position_round_the_compass():
+    for bearing, dlat, dlon in ((0, 1, 0), (90, 0, 1), (180, -1, 0), (270, 0, -1)):
+        lat, lon = (round(v, 9) for v in measure.offset_position(0.0, 0.0, bearing, 1000))
+        assert (lat > 0) - (lat < 0) == dlat and (lon > 0) - (lon < 0) == dlon
+    assert measure.compass(0) == "N" and measure.compass(47) == "NE" and measure.compass(350) == "N"
+    assert measure.compass(200) == "S" and measure.compass(260) == "W"
+
+
+def test_locate_with_a_typed_height_gives_distances_and_says_how_to_get_lat_long(client):
+    post(client, "set_measure", {"on": True, "height": 60})
+    camera(client)
+    r = post(client, "measure_locate", {"point": {"x": 0.5, "y": 0.5}}).json()
+    assert r["ok"] and r["horizontal"] == pytest.approx(60, abs=0.01) and r["vertical"] == 60
+    assert r["straight"] == pytest.approx(60 * math.sqrt(2), abs=0.01)
+    assert "lat" not in r and "Read from the drone" in r["no_position"] and r["drone"] is None
+
+
+def test_locate_with_the_drones_gps_gives_its_lat_long_and_says_why_not_when_it_cant(client):
+    post(client, "set_measure", {"on": True, "height_source": "drone"})
+    camera(client, yaw=90, drone={"height": 60, "lat": 21.17, "lon": 72.83, "heading": 90})
+    m = get(client, "get_measure").json()
+    assert m["drone_position"] == {"lat": 21.17, "lon": 72.83, "heading": 90}
+    r = post(client, "measure_locate", {"point": {"x": 0.5, "y": 0.5}}).json()
+    assert r["ok"] and r["bearing"] == 0 and r["compass"] == "N"            # nose east, camera turned left
+    assert r["lat"] > 21.17 and r["lon"] == pytest.approx(72.83)
+    assert r["drone"] == {"lat": 21.17, "lon": 72.83, "heading": 90}
+    post(client, "set_measure", {"yaw_flipped": True})                     # this camera counts yaw the other way
+    assert post(client, "measure_locate", {"point": {"x": 0.5, "y": 0.5}}).json()["bearing"] == 180
+    camera(client, yaw=0, drone={"height": 60, "lat": 21.17, "lon": 72.83})
+    r = post(client, "measure_locate", {"point": {"x": 0.5, "y": 0.5}}).json()
+    assert r["ok"] and "lat" not in r and "no compass heading" in r["no_position"]
+    camera(client, drone={"height": 60, "lat": 0, "lon": 0, "heading": 5})  # no GPS fix yet
+    assert get(client, "get_measure").json()["drone_position"] is None
+    assert "No GPS position" in post(client, "measure_locate", {"point": {"x": 0.5, "y": 0.5}}).json()["no_position"]
+
+
+def test_locate_says_why_when_the_point_is_not_on_the_ground_in_reach(client):
+    assert post(client, "measure_locate", {"point": {"x": 0.5, "y": 0.5}}).json() == {"ok": False,
+                                                                                    "reason": "Measuring is off"}
+    post(client, "set_measure", {"on": True, "height": 60})
+    camera(client, pitch=0)
+    assert "eye level" in post(client, "measure_locate", {"point": {"x": 0.5, "y": 0.3}}).json()["reason"]
+    assert post(client, "measure_locate", {"point": {"x": 1.5, "y": 0.3}}).status_code == 400
+    assert post(client, "measure_locate", {}).status_code == 400
+
+
+def test_the_height_ruler_also_says_how_far_below_the_drone_the_top_is(client):
+    post(client, "set_measure", {"on": True, "height": 60})
+    camera(client)
+    v = View(60, -45, 71.5)
+    foot, top = project(v, 60, 0, 60), project(v, 60, 0, 58)
+    r = post(client, "measure_points", {"kind": "height", "a": {"x": foot[0], "y": foot[1]},
+                                        "b": {"x": top[0], "y": top[1]}}).json()
+    assert r["top_below"] == pytest.approx(58, abs=0.01) and r["horizontal"] == pytest.approx(60, abs=0.01)

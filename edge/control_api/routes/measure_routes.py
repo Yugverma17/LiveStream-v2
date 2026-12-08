@@ -28,7 +28,8 @@ def settings_of(config):
     """The measuring settings in a camera's config, with defaults."""
     m = (config or {}).get("measure") or {}
     source = m.get("height_source") if m.get("height_source") in HEIGHT_SOURCES else "manual"
-    return {"on": bool(m.get("on")), "height_source": source, "height": m.get("height")}
+    return {"on": bool(m.get("on")), "height_source": source, "height": m.get("height"),
+            "yaw_flipped": bool(m.get("yaw_flipped"))}
 
 
 def wants_telemetry(config):
@@ -57,6 +58,17 @@ class Measurer:
         if not isinstance(drone, dict) or now - status.get("drone_ts", 0) > STALE_S:
             return None
         return drone.get("problem")
+
+    def drone_position(self, status, now):
+        """{"lat", "lon", "heading"} of the drone from its telemetry, as much as the remote
+        reported lately (heading may be missing: not every flight controller sends it)."""
+        drone = status.get("drone")
+        if not isinstance(drone, dict) or now - status.get("drone_ts", 0) > STALE_S:
+            return None
+        pos = {k: drone[k] for k in ("lat", "lon", "heading") if drone.get(k) is not None}
+        if "lat" not in pos or "lon" not in pos or (pos["lat"] == 0 and pos["lon"] == 0):
+            return None                         # 0, 0: the GPS has no fix yet
+        return pos
 
     # ------------------------------------------------------------ lens calibration
     def calibrations(self, cam):
@@ -144,7 +156,8 @@ def build(store, live, measurer):
         with live.lock:
             st = dict(live.gimbal_status.get(camera_id) or {})
         return {**measurer.settings(camera_id), "ready": view is not None, "reason": reason, "using": using,
-                "drone_height": measurer.drone_height(st, now)}
+                "drone_height": measurer.drone_height(st, now),
+                "drone_position": measurer.drone_position(st, now)}
 
     @r.post("/set_measure")
     def set_measure(data=Depends(json_body)):
@@ -162,6 +175,8 @@ def build(store, live, measurer):
             if height is None or not MIN_HEIGHT_M <= height <= MAX_HEIGHT_M:
                 error(400, f"height: {MIN_HEIGHT_M:g} to {MAX_HEIGHT_M:g} m")
             s["height"] = height
+        if "yaw_flipped" in data:
+            s["yaw_flipped"] = bool(data["yaw_flipped"])
         store.update_config(cam, {"measure": s})
         live.changed(cam)                       # the remote hears at once whether to read the drone
         return {"status": "ok", "measure": s}
@@ -185,6 +200,35 @@ def build(store, live, measurer):
         if got is None:
             return {"ok": False, "reason": _why_not(view, data["kind"], a, b)}
         return {"ok": True, "kind": data["kind"], "using": using, **got}
+
+    @r.post("/measure_locate")
+    def measure_locate(data=Depends(json_body)):
+        """Where one point on the ground ("point": x, y as 0..1) is from the drone: how far along
+        the ground, how far below and in a straight line; with the drone's GPS position and
+        heading also its direction and latitude/longitude."""
+        data = data or {}
+        point = _point(data.get("point"))
+        if point is None:
+            error(400, "point: x and y, 0..1")
+        w, h = _number(data.get("w")), _number(data.get("h"))
+        frame = (w, h) if w and h and w > 0 and h > 0 else None
+        cam = cam_of(data)
+        now = time.time()
+        view, reason, using = measurer.view(cam, frame, now=now)
+        if view is None:
+            return {"ok": False, "reason": reason}
+        with live.lock:
+            st = dict(live.gimbal_status.get(cam) or {})
+        drone = measurer.drone_position(st, now) if measurer.settings(cam)["height_source"] == "drone" else None
+        got = measure.locate(view, point, drone, _number(st.get("yaw")), measurer.settings(cam)["yaw_flipped"])
+        if got is None:
+            return {"ok": False, "reason": _why_not(view, "ground", point, point)}
+        out = {"ok": True, "using": using, **got, "drone": drone}
+        if "lat" not in got:
+            out["no_position"] = _why_no_position(measurer.settings(cam), drone, st)
+        else:
+            out["compass"] = measure.compass(got["bearing"])
+        return out
 
     @r.post("/measure_calibrate")
     def measure_calibrate(data=Depends(json_body)):
@@ -248,6 +292,19 @@ def _why_not(view, kind, a, b):
                                                               "camera's eye level")
             return too_far
     return ground_first
+
+
+def _why_no_position(settings, drone, status):
+    """Why a located point has no latitude/longitude, in words that say what to do."""
+    if settings["height_source"] != "drone":
+        return "For latitude/longitude pick 'Read from the drone' (the drone's GPS comes with its height)"
+    if drone is None:
+        return "No GPS position from the drone yet (no fix, or the remote isn't reading it)"
+    if drone.get("heading") is None:
+        return "The drone sends no compass heading, so the direction can't be worked out"
+    if _number(status.get("yaw")) is None:
+        return "Waiting for the camera's left/right angle"
+    return "No position"
 
 
 def drone_report(raw):
