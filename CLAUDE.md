@@ -21,7 +21,14 @@ Live drone video, AI detection and auto-follow for Agrocast clients, run from on
   files kept OUTSIDE the repo (see docs/NEW_LAPTOP.md). Check before every commit.
 - The GitHub repo is **private** (Yugverma17/LiveStream-v2). The old original code is the separate
   repo Yugverma17/LiveStream: never change it.
-- Commit with a clear message; push to this private repo when the owner asks.
+- Commit with a clear message, with no Claude co-author lines (GitHub must show only the owner).
+- **Always keep both GitHub repos at the latest `main`** (owner, 15 Dec 2026): after every change
+  to `main`, push it to the private repo (`origin`, Yugverma17/LiveStream-v2) AND to the company
+  repo https://github.com/Agrocast-Analytics-Pvt-Ltd/LivestreamXK. Their histories are separate
+  (the company copy has older commits' Claude lines removed): never force-push either. To update
+  the company repo, cherry-pick the new commits (`git rev-list --reverse xk-synced..main`; the
+  `xk-synced` tag is local only) onto a fresh clone of its `main`, check that the file tree equals
+  ours, push, then `git tag -f xk-synced main`. Unmerged branches stay local.
 - Changing Apache on the website server: backup + `apachectl configtest` + owner's OK first. That
   server hosts ~34 other sites.
 - Deleting AWS resources (servers, disks, key pairs) only when the owner says so.
