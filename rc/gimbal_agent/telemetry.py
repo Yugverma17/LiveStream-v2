@@ -18,11 +18,14 @@ OSD" while nothing arrived here; the FPV app does not need the UDP datalink, thi
 NOT YET TESTED ON A REAL MK15: whether the link serves this app and QGroundControl at the
 same time is not known. First try on the ground, props off, QGroundControl open.
 
-The other way in: Mission Planner's MAVLink Mirror. Flying Drone 1 needs the MK15's Datalink on
-Bluetooth (Mission Planner on a laptop), and then nothing comes over UDP. Mission Planner can
-send a copy of everything it gets from the drone to an address (Ctrl+F > MAVLink Mirror > UDP
-Client, "Write access" off): this also listens on the MK15's Wi-Fi, UDP port MIRROR_PORT, and
-reads the same position message from it. It never sends anything back that way.
+The other way in: Mission Planner on a laptop. Flying Drone 1 needs the MK15's Datalink on
+Bluetooth to Mission Planner, and then nothing comes over UDP. The Agrocast add-on for Mission
+Planner (rc/mission_planner/AgrocastDroneShare.cs, copied once into its plugins folder) sends
+the drone's position and heartbeat packets to any MK15 that asks: while reading, this says
+"AGROCAST-MK15" on the Wi-Fi (broadcast, UDP ASK_PORT) every ASK_EVERY_S and reads what comes
+back on UDP MIRROR_PORT. Nothing to type anywhere; the laptop only has to be on the same Wi-Fi.
+Mission Planner's own MAVLink Mirror (UDP Client to this MK15's address, port MIRROR_PORT) still
+works too.
 """
 
 import logging
@@ -35,7 +38,10 @@ from . import mavlink
 log = logging.getLogger("telemetry")
 
 MK15_DATALINK = ("192.168.144.12", 19856)
-MIRROR_PORT = 14555             # Mission Planner's MAVLink Mirror sends its copy here (on the Wi-Fi)
+MIRROR_PORT = 14555             # Mission Planner (the add-on, or its MAVLink Mirror) sends the copy here
+ASK_PORT = 14556                # the add-on listens here for MK15s asking for the drone's data
+ASK = b"AGROCAST-MK15 1"
+ASK_EVERY_S = 2.0
 HEARTBEAT_EVERY_S = 1.0
 STALE_S = 3.0                   # a position older than this isn't used
 QUIET_LOG_S = 10.0
@@ -43,9 +49,8 @@ PROBLEM_AFTER_S = 3.0           # this long without a position before saying why
 
 NOTHING = ("nothing arrives on the MK15's data link. On the MK15: SIYI TX app > Datalink > "
            "Connection must be UDP")
-MIRROR_HINT = ("Or, with the Datalink on Bluetooth for Mission Planner: in Mission Planner press Ctrl+F, click "
-               "Mavlink (MAVLink Mirror), pick UDP Client, Connect, host {host}, port {port}, Write access off "
-               "(the laptop on the same Wi-Fi as the MK15)")
+MIRROR_HINT = ("Or, with the Datalink on Bluetooth to Mission Planner: the Agrocast add-on in Mission Planner, "
+               "and the laptop on the same Wi-Fi as this MK15 ({host})")
 NOT_MAVLINK = "data arrives on the MK15's data link, but it is not the drone's telemetry (MAVLink)"
 NO_POSITION = "the drone's telemetry arrives, but without its position message"
 
@@ -69,6 +74,7 @@ def open_mirror_socket(port=MIRROR_PORT):
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
         s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)    # to ask the add-on on the laptop
         s.bind(("0.0.0.0", port))
         s.settimeout(0)
         return s
@@ -110,7 +116,7 @@ class DroneTelemetry:
             return
         self.wanted = on
         if on:
-            log.info("[DRONE] reading the drone's height from %s:%s (and Mission Planner's mirror on UDP %s)",
+            log.info("[DRONE] reading the drone's height from %s:%s (and from Mission Planner on UDP %s)",
                      *self.addr, MIRROR_PORT)
             self._stop = threading.Event()
             self._thread = threading.Thread(target=self._loop, args=(self._stop,), name="drone-telemetry",
@@ -178,11 +184,23 @@ class DroneTelemetry:
                 self._wifi_host = None
             self._wifi_at = now
         host = self._wifi_host
-        return NOTHING + ". " + MIRROR_HINT.format(host=host or "this MK15's Wi-Fi address", port=MIRROR_PORT)
+        return NOTHING + ". " + MIRROR_HINT.format(host=host or "address not known")
+
+    def _ask(self, mirror):
+        """Say on the Wi-Fi that this MK15 wants the drone's data (the add-on answers with it)."""
+        host = self._wifi_host
+        targets = [("255.255.255.255", ASK_PORT)]
+        if host and host.count(".") == 3:
+            targets.append((host.rsplit(".", 1)[0] + ".255", ASK_PORT))     # the hotspot's own broadcast (/24)
+        for target in targets:
+            try:
+                mirror.sendto(ASK, target)
+            except OSError:
+                pass                        # no Wi-Fi now: keep asking
 
     def listen(self, sock, stop, mirror=None):
         parser, mparser = mavlink.Parser(), mavlink.Parser()      # one per stream (they interleave)
-        seq, last_beat, started = 0, None, self.clock()
+        seq, last_beat, last_ask, started = 0, None, None, self.clock()
         arriving, last_quiet_log = False, started
         got_bytes, since = 0, started       # what arrived since the last position (or the start)
         while not stop.is_set():
@@ -194,13 +212,18 @@ class DroneTelemetry:
                 except OSError:
                     pass                    # link down: keep trying, once a second
                 seq += 1
+            if mirror is not None and (last_ask is None or now - last_ask >= ASK_EVERY_S):
+                last_ask = now
+                if self._wifi_at is None or now - self._wifi_at >= 30.0:
+                    self._nothing(mirror)      # (refreshes the Wi-Fi address it asks on)
+                self._ask(mirror)
             try:
                 data, _ = sock.recvfrom(2048)
             except (socket.timeout, OSError):
                 data = b""
             chunks = [(parser, data, "the MK15's datalink")]
             if mirror is not None:
-                chunks += [(mparser, d, "Mission Planner's mirror") for d in self._drain(mirror)]
+                chunks += [(mparser, d, "Mission Planner") for d in self._drain(mirror)]
             for p, chunk, source in chunks:
                 got_bytes += len(chunk)
                 for msgid, payload in p.feed(chunk):

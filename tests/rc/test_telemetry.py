@@ -256,10 +256,40 @@ def mirror_listen(datalink, mirror_datagrams, wifi=lambda: "192.168.43.101"):
     return t, mirror
 
 
-def test_the_position_comes_from_mission_planners_mirror_when_the_datalink_is_on_bluetooth():
+def test_the_position_comes_from_mission_planner_when_the_datalink_is_on_bluetooth():
     t, mirror = mirror_listen([b""] * 3, [ATTITUDE_V1, POSITION_V1])
     assert t.latest()["height"] == 61.25 and t.problem() is None
-    assert mirror.sent == []                                              # read only: nothing goes back
+    # the only thing sent that way: asking the add-on on the laptop (never anything for the drone)
+    assert mirror.sent and all(data == telemetry.ASK and addr[1] == telemetry.ASK_PORT for data, addr in mirror.sent)
+
+
+def test_it_asks_on_the_wifi_every_2_s_on_both_broadcast_addresses():
+    t, mirror = mirror_listen([b""] * 40, [])
+    targets = {addr for _, addr in mirror.sent}
+    assert targets == {("255.255.255.255", 14556), ("192.168.43.255", 14556)}
+    asks = [a for a in mirror.sent if a[1][0] == "255.255.255.255"]
+    assert 2 <= len(asks) < 40                                            # every 2 s, not every loop
+
+
+def test_without_a_wifi_address_it_still_asks_everyone():
+    t, mirror = mirror_listen([b""] * 8, [], wifi=lambda: None)
+    assert {addr for _, addr in mirror.sent} == {("255.255.255.255", 14556)}
+
+
+def test_no_wifi_just_keeps_asking():
+    class NoWifi(FakeMirror):
+        def sendto(self, data, addr):
+            raise OSError("Network is unreachable")
+    ticks = iter(range(100000))
+    t = DroneTelemetry(clock=lambda: T + next(ticks) * 0.25, wifi=lambda: None)
+    stop = threading.Event()
+    t.listen(FakeSocket([b""] * 8, stop), stop, NoWifi([]))
+    assert t.problem().startswith(telemetry.NOTHING)
+
+
+def test_tests_listening_without_the_wifi_way_never_ask():
+    t = listen_to([b""] * 8)
+    assert t.problem() == telemetry.NOTHING
 
 
 def test_packets_split_on_both_ways_in_do_not_mix():
@@ -268,17 +298,17 @@ def test_packets_split_on_both_ways_in_do_not_mix():
     assert t.latest()["height"] == 61.25
 
 
-def test_nothing_arriving_also_says_what_to_type_in_mission_planner():
+def test_nothing_arriving_also_points_at_the_mission_planner_add_on():
     t, _ = mirror_listen([b""] * 8, [])
     why = t.problem()
     assert why.startswith(telemetry.NOTHING) and "Connection must be UDP" in why
-    assert "Mission Planner" in why and "MAVLink Mirror" in why and "UDP Client" in why
-    assert "host 192.168.43.101, port 14555" in why and "Write access off" in why
+    assert "Agrocast add-on in Mission Planner" in why and "same Wi-Fi as this MK15 (192.168.43.101)" in why
+    assert len(why) <= 400                                                # the server keeps 400
 
 
-def test_without_a_known_wifi_address_it_still_says_where():
+def test_without_a_known_wifi_address_it_says_so():
     t, _ = mirror_listen([b""] * 8, [], wifi=lambda: None)
-    assert "host this MK15's Wi-Fi address, port 14555" in t.problem()
+    assert "(address not known)" in t.problem()
 
 
 def test_the_mirror_port_is_opened_with_the_reader_and_closed_with_it():

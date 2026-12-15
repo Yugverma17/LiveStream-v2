@@ -116,22 +116,29 @@ need the UDP datalink, this (like QGroundControl) does. With Connection = UDP it
 ## Drone data while flying with Mission Planner (Datalink on Bluetooth)
 
 Drone 1 flies with the MK15's **Datalink on Bluetooth** to Mission Planner on a laptop, and
-then nothing comes over UDP to this app. Mission Planner can send a read-only copy of
-everything it receives from the drone (its **MAVLink Mirror**); the Agrocast Remote app also
-listens for that copy on the MK15's Wi-Fi, UDP port **14555**, while Measure asks for the
-drone's data (switch on, "Read from the drone"). It reads only the position message and never
-sends anything back that way. Flying is unchanged: Mission Planner keeps the Bluetooth link.
+then nothing comes over UDP to this app. The **Agrocast add-on for Mission Planner**
+(`rc/mission_planner/AgrocastDroneShare.cs`) passes the drone's data on instead:
 
-1. Laptop and MK15 on the **same Wi-Fi** (e.g. the same phone hotspot).
-2. Portal > Gimbal > Measure: switch on, "Read from the drone". Until data arrives the
-   portal shows the MK15's Wi-Fi address to use.
-3. Mission Planner: press **Ctrl+F**, click **Mavlink** (the MAVLink Mirror), pick **UDP Client**,
-   press Connect, type that address and port 14555. Leave **Write access** off (read-only).
-4. The portal's "No height from the drone yet" goes away; with a GPS fix, Locate gives lat/long.
+- **Install once:** copy `AgrocastDroneShare.cs` into Mission Planner's `plugins` folder
+  (normally `C:\Program Files (x86)\Mission Planner\plugins`), restart Mission Planner. If
+  Windows asks whether Mission Planner may use the network, click **Allow** (private networks).
+  Ctrl+P in Mission Planner opens its plugin list: "Agrocast drone share" should be there.
+- **Each flight:** nothing to do, as long as the laptop and the MK15 are on the **same Wi-Fi**
+  (e.g. the same phone hotspot) and the portal's Measure is on with "Read from the drone".
 
-Not yet tried on a real MK15 (built 15 Dec 2026). If nothing arrives: phone hotspots that
-keep their clients apart ("AP isolation") block it; the MK15's address changes when it joins
-another Wi-Fi (read it again in the portal).
+How: while Measure asks for the drone's data, the Agrocast Remote app says "AGROCAST-MK15" on
+the Wi-Fi every 2 s (broadcast, UDP 14556). The add-on hears it and sends that MK15 a copy of
+the drone's GLOBAL_POSITION_INT and HEARTBEAT packets as Mission Planner receives them (UDP
+14555), for the drone Mission Planner is showing; it stops 10 s after the MK15 stops asking. It
+never sends anything to the drone and takes no commands: flying is unchanged.
+
+Limits: one drone per Wi-Fi network (every MK15 that asks gets that laptop's drone). Phone
+hotspots that keep their clients apart ("AP isolation") block it. Without the add-on,
+Mission Planner's own MAVLink Mirror (Ctrl+F > Mavlink > UDP Client to the MK15's address, port
+14555, Write access off) feeds the same port.
+
+Not yet tried on a real laptop or MK15 (built 15 Dec 2026): the add-on is checked against
+Mission Planner's source (Plugins/example19-multiforward.cs), not compiled here.
 
 ## First real test
 
