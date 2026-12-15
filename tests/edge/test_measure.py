@@ -247,8 +247,8 @@ def test_the_remotes_reason_for_no_height_is_shown(client):
     camera(client, drone={"problem": why})
     assert get(client, "get_measure").json()["reason"] == "No height from the drone yet: " + why
     assert get(client, "get_gimbal_status").json()["drone"] == {"problem": why}
-    camera(client, drone={"problem": "x" * 500})
-    assert len(get(client, "get_measure").json()["reason"]) == len("No height from the drone yet: ") + 200
+    camera(client, drone={"problem": "x" * 900})
+    assert len(get(client, "get_measure").json()["reason"]) == len("No height from the drone yet: ") + 400
     camera(client, drone={"problem": 12})                                  # not words: ignored
     assert get(client, "get_measure").json()["reason"] == "No height from the drone yet"
     camera(client, drone={"height": 61.25, "problem": why})                # a height wins

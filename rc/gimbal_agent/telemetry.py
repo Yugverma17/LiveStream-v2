@@ -17,6 +17,12 @@ OSD" while nothing arrived here; the FPV app does not need the UDP datalink, thi
 
 NOT YET TESTED ON A REAL MK15: whether the link serves this app and QGroundControl at the
 same time is not known. First try on the ground, props off, QGroundControl open.
+
+The other way in: Mission Planner's MAVLink Mirror. Flying Drone 1 needs the MK15's Datalink on
+Bluetooth (Mission Planner on a laptop), and then nothing comes over UDP. Mission Planner can
+send a copy of everything it gets from the drone to an address (Ctrl+F > MAVLink Mirror > UDP
+Client, "Write access" off): this also listens on the MK15's Wi-Fi, UDP port MIRROR_PORT, and
+reads the same position message from it. It never sends anything back that way.
 """
 
 import logging
@@ -29,6 +35,7 @@ from . import mavlink
 log = logging.getLogger("telemetry")
 
 MK15_DATALINK = ("192.168.144.12", 19856)
+MIRROR_PORT = 14555             # Mission Planner's MAVLink Mirror sends its copy here (on the Wi-Fi)
 HEARTBEAT_EVERY_S = 1.0
 STALE_S = 3.0                   # a position older than this isn't used
 QUIET_LOG_S = 10.0
@@ -36,8 +43,39 @@ PROBLEM_AFTER_S = 3.0           # this long without a position before saying why
 
 NOTHING = ("nothing arrives on the MK15's data link. On the MK15: SIYI TX app > Datalink > "
            "Connection must be UDP")
+MIRROR_HINT = ("Or, with the Datalink on Bluetooth for Mission Planner: in Mission Planner press Ctrl+F, click "
+               "Mavlink (MAVLink Mirror), pick UDP Client, Connect, host {host}, port {port}, Write access off "
+               "(the laptop on the same Wi-Fi as the MK15)")
 NOT_MAVLINK = "data arrives on the MK15's data link, but it is not the drone's telemetry (MAVLink)"
 NO_POSITION = "the drone's telemetry arrives, but without its position message"
+
+
+def wifi_address():
+    """This device's address on its internet network (the Wi-Fi the laptop should share), or
+    None. Nothing is sent: a UDP "connect" only picks the way out."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("8.8.8.8", 80))
+        ip = s.getsockname()[0]
+        return None if ip.startswith(("0.", "127.", "192.168.144.")) else ip
+    except OSError:
+        return None
+    finally:
+        s.close()
+
+
+def open_mirror_socket(port=MIRROR_PORT):
+    """The socket Mission Planner's mirror sends to; None (logged) if the port can't be had."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        s.bind(("0.0.0.0", port))
+        s.settimeout(0)
+        return s
+    except OSError as e:
+        s.close()
+        log.warning("[DRONE] can't listen for Mission Planner's mirror on UDP %s: %s", port, e)
+        return None
 
 
 def address(text):
@@ -50,9 +88,14 @@ def address(text):
 
 
 class DroneTelemetry:
-    def __init__(self, addr=MK15_DATALINK, clock=time.time, make_socket=None):
+    def __init__(self, addr=MK15_DATALINK, clock=time.time, make_socket=None, make_mirror=None,
+                 wifi=wifi_address):
         self.addr, self.clock = addr, clock
         self.make_socket = make_socket or (lambda: socket.socket(socket.AF_INET, socket.SOCK_DGRAM))
+        # a socket factory handed in (tests) opens no real mirror port unless one comes too
+        self.make_mirror = make_mirror or (None if make_socket else open_mirror_socket)
+        self.wifi = wifi
+        self._wifi_host, self._wifi_at = None, None
         self.wanted = False
         self._latest = None                 # (position, when)
         self._problem = None                # why there is no position (text), once known
@@ -67,7 +110,8 @@ class DroneTelemetry:
             return
         self.wanted = on
         if on:
-            log.info("[DRONE] reading the drone's height from %s:%s", *self.addr)
+            log.info("[DRONE] reading the drone's height from %s:%s (and Mission Planner's mirror on UDP %s)",
+                     *self.addr, MIRROR_PORT)
             self._stop = threading.Event()
             self._thread = threading.Thread(target=self._loop, args=(self._stop,), name="drone-telemetry",
                                             daemon=True)
@@ -94,22 +138,51 @@ class DroneTelemetry:
             return dict(self._latest[0])
 
     def _loop(self, stop):
-        sock = None
+        sock = mirror = None
         try:
             sock = self.make_socket()
             sock.settimeout(0.5)
-            self.listen(sock, stop)
+            mirror = self.make_mirror() if self.make_mirror else None
+            self.listen(sock, stop, mirror)
         except Exception:
             log.exception("[DRONE] telemetry reader stopped")
         finally:
-            if sock is not None:
-                try:
-                    sock.close()
-                except OSError:
-                    pass
+            for s in (sock, mirror):
+                if s is not None:
+                    try:
+                        s.close()
+                    except OSError:
+                        pass
 
-    def listen(self, sock, stop):
-        parser, seq, last_beat, started = mavlink.Parser(), 0, None, self.clock()
+    @staticmethod
+    def _drain(mirror, most=64):
+        """What the mirror socket holds now (never waits)."""
+        out = []
+        for _ in range(most):
+            try:
+                data, _ = mirror.recvfrom(4096)
+            except (BlockingIOError, socket.timeout, OSError):
+                break
+            out.append(data)
+        return out
+
+    def _nothing(self, mirror):
+        """No data at all: the datalink setting, and the Mission Planner way when listening for it."""
+        if mirror is None:
+            return NOTHING
+        now = self.clock()
+        if self._wifi_at is None or now - self._wifi_at >= 30.0:      # looked up at most every 30 s
+            try:
+                self._wifi_host = self.wifi() if self.wifi else None
+            except Exception:
+                self._wifi_host = None
+            self._wifi_at = now
+        host = self._wifi_host
+        return NOTHING + ". " + MIRROR_HINT.format(host=host or "this MK15's Wi-Fi address", port=MIRROR_PORT)
+
+    def listen(self, sock, stop, mirror=None):
+        parser, mparser = mavlink.Parser(), mavlink.Parser()      # one per stream (they interleave)
+        seq, last_beat, started = 0, None, self.clock()
         arriving, last_quiet_log = False, started
         got_bytes, since = 0, started       # what arrived since the last position (or the start)
         while not stop.is_set():
@@ -125,30 +198,35 @@ class DroneTelemetry:
                 data, _ = sock.recvfrom(2048)
             except (socket.timeout, OSError):
                 data = b""
-            got_bytes += len(data)
-            for msgid, payload in parser.feed(data):
-                if msgid != mavlink.GLOBAL_POSITION_INT:
-                    continue
-                pos = mavlink.position(payload)
-                if pos is None:
-                    continue
-                with self._lock:
-                    self._latest = (pos, self.clock())
-                    self._problem = None
-                got_bytes, since, parser.seen = 0, self.clock(), {}
-                if not arriving:
-                    arriving = True
-                    log.info("[DRONE] telemetry arriving: height %.1f m", pos["height"])
+            chunks = [(parser, data, "the MK15's datalink")]
+            if mirror is not None:
+                chunks += [(mparser, d, "Mission Planner's mirror") for d in self._drain(mirror)]
+            for p, chunk, source in chunks:
+                got_bytes += len(chunk)
+                for msgid, payload in p.feed(chunk):
+                    if msgid != mavlink.GLOBAL_POSITION_INT:
+                        continue
+                    pos = mavlink.position(payload)
+                    if pos is None:
+                        continue
+                    with self._lock:
+                        self._latest = (pos, self.clock())
+                        self._problem = None
+                    got_bytes, since, parser.seen, mparser.seen = 0, self.clock(), {}, {}
+                    if arriving != source:
+                        arriving = source
+                        log.info("[DRONE] telemetry arriving from %s: height %.1f m", source, pos["height"])
             if self.latest() is None:
                 now = self.clock()
                 if now - since >= PROBLEM_AFTER_S:
+                    seen = {**parser.seen, **mparser.seen}
                     # a heartbeat (checksum checked) is in every MAVLink stream: without one it's something else
-                    why = (NOTHING if not got_bytes else NO_POSITION if mavlink.HEARTBEAT in parser.seen
+                    why = (self._nothing(mirror) if not got_bytes else NO_POSITION if mavlink.HEARTBEAT in seen
                            else NOT_MAVLINK)
                     with self._lock:
                         self._problem = why
                     if arriving or now - last_quiet_log >= QUIET_LOG_S:
                         log.warning("[DRONE] no position: %s (%d bytes, message ids %s, %d damaged)", why,
-                                    got_bytes, sorted(parser.seen) or "none", parser.damaged)
+                                    got_bytes, sorted(seen) or "none", parser.damaged + mparser.damaged)
                         last_quiet_log = now
                     arriving = False

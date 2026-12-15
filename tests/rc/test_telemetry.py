@@ -226,3 +226,86 @@ def test_bridge_passes_on_why_there_is_no_height():
     tel = FakeTelemetry(None, why=telemetry.NOTHING)
     Bridge(FakeGimbal(attitude={"yaw": 0, "pitch": -40, "roll": 0}), FakeLink(a), telemetry=tel).step(T)
     assert a.status[0]["drone"] == {"problem": telemetry.NOTHING}
+
+
+
+# ---------------------------------------------------------------- Mission Planner's mirror
+class FakeMirror:
+    """The Wi-Fi socket Mission Planner's MAVLink Mirror sends to: never blocks."""
+    def __init__(self, datagrams):
+        self.datagrams, self.sent, self.closed = list(datagrams), [], False
+
+    def recvfrom(self, n):
+        if not self.datagrams:
+            raise BlockingIOError()
+        return self.datagrams.pop(0), ("192.168.43.20", 55123)
+
+    def sendto(self, data, addr):
+        self.sent.append((data, addr))
+
+    def close(self):
+        self.closed = True
+
+
+def mirror_listen(datalink, mirror_datagrams, wifi=lambda: "192.168.43.101"):
+    ticks = iter(range(100000))
+    t = DroneTelemetry(clock=lambda: T + next(ticks) * 0.25, wifi=wifi)
+    stop = threading.Event()
+    mirror = FakeMirror(mirror_datagrams)
+    t.listen(FakeSocket(datalink, stop), stop, mirror)
+    return t, mirror
+
+
+def test_the_position_comes_from_mission_planners_mirror_when_the_datalink_is_on_bluetooth():
+    t, mirror = mirror_listen([b""] * 3, [ATTITUDE_V1, POSITION_V1])
+    assert t.latest()["height"] == 61.25 and t.problem() is None
+    assert mirror.sent == []                                              # read only: nothing goes back
+
+
+def test_packets_split_on_both_ways_in_do_not_mix():
+    half = len(POSITION_V1) // 2
+    t, _ = mirror_listen([POSITION_V1[:half], POSITION_V1[half:]], [POSITION_V1[:half], POSITION_V1[half:]])
+    assert t.latest()["height"] == 61.25
+
+
+def test_nothing_arriving_also_says_what_to_type_in_mission_planner():
+    t, _ = mirror_listen([b""] * 8, [])
+    why = t.problem()
+    assert why.startswith(telemetry.NOTHING) and "Connection must be UDP" in why
+    assert "Mission Planner" in why and "MAVLink Mirror" in why and "UDP Client" in why
+    assert "host 192.168.43.101, port 14555" in why and "Write access off" in why
+
+
+def test_without_a_known_wifi_address_it_still_says_where():
+    t, _ = mirror_listen([b""] * 8, [], wifi=lambda: None)
+    assert "host this MK15's Wi-Fi address, port 14555" in t.problem()
+
+
+def test_the_mirror_port_is_opened_with_the_reader_and_closed_with_it():
+    mirrors = []
+
+    def make_mirror():
+        m = FakeMirror([POSITION_V1])
+        mirrors.append(m)
+        return m
+    t = DroneTelemetry(make_socket=lambda: FakeSocket([], threading.Event()), make_mirror=make_mirror)
+    t.want(True)
+    for _ in range(200):
+        if t.latest():
+            break
+        threading.Event().wait(0.01)
+    assert t.latest()["height"] == 61.25
+    thread = t._thread
+    t.want(False)
+    thread.join(2)
+    assert mirrors and mirrors[0].closed
+
+
+def test_tests_with_their_own_socket_never_open_a_real_port():
+    assert DroneTelemetry(make_socket=lambda: None).make_mirror is None
+
+
+def test_a_real_mirror_port_is_free_or_said_so():
+    first = telemetry.open_mirror_socket(0)                                # any free port
+    assert first is not None
+    first.close()

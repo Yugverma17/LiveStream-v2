@@ -21,7 +21,7 @@ STALE_S = 5.0                               # camera angle / drone height older 
 KINDS = ("ground", "height")
 CAL_KEPT = 10                               # calibration measurements kept per camera and view
 CAL_ZOOM_NEAR = 1.3                         # ZR10 optical zoom: use ones made within this zoom ratio
-PROBLEM_MAX = 200                           # the remote's "why no height", at most this long
+PROBLEM_MAX = 400                           # the remote's "why no height" (with the Mission Planner address)
 
 
 def settings_of(config):

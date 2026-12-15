@@ -113,6 +113,26 @@ showed "disconnected" too, while SIYI's own FPV app showed the drone's height on
 "Mavlink OSD". So the flight controller's telemetry does reach the MK15; the FPV app doesn't
 need the UDP datalink, this (like QGroundControl) does. With Connection = UDP it works (above).
 
+## Drone data while flying with Mission Planner (Datalink on Bluetooth)
+
+Drone 1 flies with the MK15's **Datalink on Bluetooth** to Mission Planner on a laptop, and
+then nothing comes over UDP to this app. Mission Planner can send a read-only copy of
+everything it receives from the drone (its **MAVLink Mirror**); the Agrocast Remote app also
+listens for that copy on the MK15's Wi-Fi, UDP port **14555**, while Measure asks for the
+drone's data (switch on, "Read from the drone"). It reads only the position message and never
+sends anything back that way. Flying is unchanged: Mission Planner keeps the Bluetooth link.
+
+1. Laptop and MK15 on the **same Wi-Fi** (e.g. the same phone hotspot).
+2. Portal > Gimbal > Measure: switch on, "Read from the drone". Until data arrives the
+   portal shows the MK15's Wi-Fi address to use.
+3. Mission Planner: press **Ctrl+F**, click **Mavlink** (the MAVLink Mirror), pick **UDP Client**,
+   press Connect, type that address and port 14555. Leave **Write access** off (read-only).
+4. The portal's "No height from the drone yet" goes away; with a GPS fix, Locate gives lat/long.
+
+Not yet tried on a real MK15 (built 15 Dec 2026). If nothing arrives: phone hotspots that
+keep their clients apart ("AP isolation") block it; the MK15's address changes when it joins
+another Wi-Fi (read it again in the portal).
+
 ## First real test
 
 Lay out something of known size (a 5 m tape, a parked car), hover at a known height, and
