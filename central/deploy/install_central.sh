@@ -44,6 +44,15 @@ mv "$APP/livestream.new" "$APP/livestream"
 chown -R root:root "$APP/livestream" && chmod -R a+rX "$APP/livestream"
 
 say "python packages"
+# An Ubuntu upgrade replaces the system Python (22.04 -> 24.04: 3.10 -> 3.12): the venv still points
+# at python3 but its packages were installed for the old version ("No module named 'uvicorn'", site
+# down from 9 Dec 2026). Rebuild it whenever the venv was made with another Python version.
+want=$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])')
+have=$(sed -n 's/^version[_info]* *= *\([0-9]*\.[0-9]*\).*/\1/p' "$APP/venv/pyvenv.cfg" 2>/dev/null | head -1)
+if [ -d "$APP/venv" ] && [ "$have" != "$want" ]; then
+  echo "   the system Python is now $want (the app's was ${have:-unknown}): rebuilding the app's Python"
+  rm -rf "$APP/venv"
+fi
 [ -x "$APP/venv/bin/python" ] || python3 -m venv "$APP/venv"
 "$APP/venv/bin/pip" install --quiet --upgrade pip
 "$APP/venv/bin/pip" install --quiet -r "$APP/livestream/central/requirements.txt"
