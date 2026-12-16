@@ -122,29 +122,30 @@ def camera(c, **status):
 
 
 def test_measuring_is_off_until_switched_on_and_says_what_it_still_needs(client):
-    assert get(client, "get_measure").json() == {"on": False, "height_source": "manual", "height": None,
+    assert get(client, "get_measure").json() == {"on": False, "height": None,
                                                  "yaw_flipped": False, "ready": False,
                                                  "reason": "Measuring is off", "using": {},
                                                  "drone_height": None, "drone_position": None}
     post(client, "set_measure", {"on": True})
     assert get(client, "get_measure").json()["reason"].startswith("Waiting for the camera's angle")
     camera(client)
-    assert get(client, "get_measure").json()["reason"] == "Type the drone's height above the ground"
+    assert get(client, "get_measure").json()["reason"] == "No height from the drone yet. Or type the camera's height"
     post(client, "set_measure", {"height": 60})
     m = get(client, "get_measure").json()
     assert m["ready"] and m["reason"] is None
     assert m["using"] == {"height": 60.0, "pitch": -45, "zoom": 1.0, "model": "ZR10", "view": None,
-                          "lens": {"factor": 1.0, "from": 0}}
-    assert get(client, "get_config").json()["measure"] == {"on": True, "height_source": "manual", "height": 60.0,
-                                                           "yaw_flipped": False}
+                          "lens": {"factor": 1.0, "from": 0}, "height_from": "typed"}
+    assert get(client, "get_config").json()["measure"] == {"on": True, "height": 60.0, "yaw_flipped": False}
 
 
 def test_bad_settings_are_refused(client):
     assert post(client, "set_measure", {"height": 0.05}).status_code == 400
     assert post(client, "set_measure", {"height": 9000}).status_code == 400
     assert post(client, "set_measure", {"height": "high"}).status_code == 400
-    assert post(client, "set_measure", {"height_source": "guess"}).status_code == 400
     assert get(client, "get_measure").json()["height"] is None
+    # an older portal still sending a height source: ignored, the drone's data is always used
+    assert post(client, "set_measure", {"height_source": "manual"}).status_code == 200
+    assert "height_source" not in get(client, "get_measure").json()
 
 
 def test_the_ruler_measures_on_the_ground_and_a_height(client):
@@ -185,38 +186,45 @@ def test_detection_boxes_get_sizes_only_while_measuring_is_on(client):
     assert all("size" not in b for b in get(client, "get_detections").json()["boxes"])
 
 
-def test_the_remote_is_asked_for_the_drones_height_only_when_measuring_wants_it(client):
+def test_the_remote_reads_the_drone_whenever_measuring_is_on_and_never_otherwise(client):
     assert get(client, "get_gimbal_cmd").json()["telemetry"] is False
     post(client, "set_measure", {"on": True, "height": 60})
-    assert get(client, "get_gimbal_cmd").json()["telemetry"] is False      # typed in: nothing to read
-    post(client, "set_measure", {"height_source": "drone"})
-    assert get(client, "get_gimbal_cmd").json()["telemetry"] is True
+    assert get(client, "get_gimbal_cmd").json()["telemetry"] is True       # a typed height too: drone data wins
     post(client, "set_measure", {"on": False})
     assert get(client, "get_gimbal_cmd").json()["telemetry"] is False
 
 
-def test_height_from_the_drone_is_used_while_fresh(client):
-    post(client, "set_measure", {"on": True, "height": 20, "height_source": "drone"})
+def test_the_drones_height_is_used_by_itself_when_it_comes_and_the_typed_one_otherwise(client):
+    post(client, "set_measure", {"on": True, "height": 20})
     camera(client)
-    assert get(client, "get_measure").json()["reason"] == "No height from the drone yet"
+    using = lambda: get(client, "get_measure").json()["using"]
+    assert using()["height"] == 20 and using()["height_from"] == "typed"   # no drone data yet
     camera(client, drone={"height": 61.25, "lat": 21.1, "lon": 72.8, "heading": 273.5, "junk": "x"})
     m = get(client, "get_measure").json()
-    assert m["ready"] and m["using"]["height"] == 61.25 and m["drone_height"] == 61.25
+    assert m["ready"] and m["using"]["height"] == 61.25 and m["using"]["height_from"] == "drone"
+    assert m["drone_height"] == 61.25
     assert get(client, "get_gimbal_status").json()["drone"] == {"height": 61.25, "lat": 21.1, "lon": 72.8,
                                                                  "heading": 273.5}
     camera(client, drone=None)                                             # the remote lost it
-    assert get(client, "get_measure").json()["reason"] == "No height from the drone yet"
+    assert using()["height"] == 20 and using()["height_from"] == "typed"
+    camera(client, drone={"height": 1.0})                                 # on the ground: the typed height
+    assert using()["height"] == 20
+
+
+def test_a_drone_on_the_ground_without_a_typed_height_says_so(client):
+    post(client, "set_measure", {"on": True})
     camera(client, drone={"height": 1.0})
-    assert "too low" in get(client, "get_measure").json()["reason"]
+    assert get(client, "get_measure").json()["reason"] == ("The drone is on the ground (under 2 m): measuring "
+                                                          "starts once it flies, or type the camera's height")
 
 
 def test_old_readings_are_not_measured_with(client):
-    post(client, "set_measure", {"on": True, "height_source": "drone"})
+    post(client, "set_measure", {"on": True})
     camera(client, drone={"height": 61.25})
     live = client.app.state.live
     with live.lock:
         live.gimbal_status[CAM]["drone_ts"] -= 60
-    assert get(client, "get_measure").json()["reason"] == "No height from the drone yet"
+    assert get(client, "get_measure").json()["reason"] == "No height from the drone yet. Or type the camera's height"
     assert "drone" not in get(client, "get_gimbal_status").json()
     with live.lock:
         live.gimbal_status[CAM]["ts"] -= 60
@@ -236,34 +244,34 @@ def test_which_camera_and_which_view(client):
     camera(client, model="ZT6", zoom=3.0, view="thermal")                  # thermal doesn't zoom
     assert get(client, "get_measure").json()["using"] == {"height": 60.0, "pitch": -45, "zoom": 1.0,
                                                           "model": "ZT6", "view": "thermal",
-                                                          "lens": {"factor": 1.0, "from": 0}}
+                                                          "lens": {"factor": 1.0, "from": 0},
+                                                          "height_from": "typed"}
     post(client, "set_config", {"camera_model": "ZR10"})                   # picked in the portal: wins
     assert get(client, "get_measure").json()["using"]["model"] == "ZR10"
 
 
 def test_the_remotes_reason_for_no_height_is_shown(client):
-    post(client, "set_measure", {"on": True, "height_source": "drone"})
+    post(client, "set_measure", {"on": True})
     why = "nothing arrives on the MK15's data link. On the MK15: SIYI TX app > Datalink > Connection must be UDP"
     camera(client, drone={"problem": why})
-    assert get(client, "get_measure").json()["reason"] == "No height from the drone yet: " + why
+    assert get(client, "get_measure").json()["reason"] == "No height from the drone yet: " + why + ". Or type the camera's height"
     assert get(client, "get_gimbal_status").json()["drone"] == {"problem": why}
     camera(client, drone={"problem": "x" * 900})
-    assert len(get(client, "get_measure").json()["reason"]) == len("No height from the drone yet: ") + 400
+    assert len(get(client, "get_measure").json()["reason"]) == len("No height from the drone yet: . Or type the camera's height") + 400
     camera(client, drone={"problem": 12})                                  # not words: ignored
-    assert get(client, "get_measure").json()["reason"] == "No height from the drone yet"
+    assert get(client, "get_measure").json()["reason"] == "No height from the drone yet. Or type the camera's height"
     camera(client, drone={"height": 61.25, "problem": why})                # a height wins
     assert get(client, "get_measure").json()["ready"]
 
 
-def test_a_typed_height_may_be_low_for_indoor_tries_but_the_drones_own_may_not(client):
+def test_a_typed_height_may_be_low_for_indoor_tries_and_a_drone_on_the_ground_leaves_it_in_use(client):
     post(client, "set_measure", {"on": True, "height": 0.8})               # a camera on a stand
     camera(client, pitch=-30)
     assert get(client, "get_measure").json()["ready"]
     r = post(client, "measure_points", {"kind": "ground", "a": {"x": 0.45, "y": 0.6}, "b": {"x": 0.55, "y": 0.6}})
     assert r.json()["ok"] and 0 < r.json()["value"] < 1
-    post(client, "set_measure", {"height_source": "drone"})
     camera(client, pitch=-30, drone={"height": 1.5})                       # sitting on the ground
-    assert "too low" in get(client, "get_measure").json()["reason"]
+    assert get(client, "get_measure").json()["using"]["height"] == 0.8
 
 
 def test_a_camera_on_the_floor_measures_with_a_small_error(client):
@@ -276,8 +284,7 @@ def test_a_camera_on_the_floor_measures_with_a_small_error(client):
     r = post(client, "measure_points", {"kind": "ground", "a": {"x": a[0], "y": a[1]}, "b": {"x": b[0], "y": b[1]}}).json()
     assert r["ok"] and r["value"] == pytest.approx(0.4, abs=0.01) and r["err"] < 0.1
     assert get(client, "get_measure").json()["using"]["height"] == 0.25
-    post(client, "set_measure", {"height_source": "drone"})
-    camera(client, pitch=-30, drone={"height": 30.0})
+    camera(client, pitch=-30, drone={"height": 30.0})                      # flying: its own height wins
     flying = post(client, "measure_points", {"kind": "ground", "a": {"x": 0.45, "y": 0.6}, "b": {"x": 0.55, "y": 0.6}}).json()
     assert flying["err"] / flying["value"] > 0.05                           # the drone's reading: +-2 m
 
@@ -460,11 +467,11 @@ def test_locate_with_a_typed_height_gives_distances_and_says_how_to_get_lat_long
     r = post(client, "measure_locate", {"point": {"x": 0.5, "y": 0.5}}).json()
     assert r["ok"] and r["horizontal"] == pytest.approx(60, abs=0.01) and r["vertical"] == 60
     assert r["straight"] == pytest.approx(60 * math.sqrt(2), abs=0.01)
-    assert "lat" not in r and "Read from the drone" in r["no_position"] and r["drone"] is None
+    assert "lat" not in r and "drone's own data" in r["no_position"] and r["drone"] is None
 
 
 def test_locate_with_the_drones_gps_gives_its_lat_long_and_says_why_not_when_it_cant(client):
-    post(client, "set_measure", {"on": True, "height_source": "drone"})
+    post(client, "set_measure", {"on": True})
     camera(client, yaw=90, drone={"height": 60, "lat": 21.17, "lon": 72.83, "heading": 90})
     m = get(client, "get_measure").json()
     assert m["drone_position"] == {"lat": 21.17, "lon": 72.83, "heading": 90}

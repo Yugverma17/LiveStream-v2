@@ -35,6 +35,7 @@ from fastapi import APIRouter, Depends, Request, Response
 from .. import client_passwords, security, sizing
 from ..deps import apk_response, client_ip, error, exe_response, json_object, same_site_only, user_errors
 from ..cloud import CloudError
+from ..mission_planner_addon import build_installer as mission_planner_addon_installer
 from ..registry import ADMIN_NAME, INSTANCE_ID
 
 COOKIE = "agro_admin"
@@ -189,6 +190,14 @@ def build(registry, fleet, secrets, status, releases, edge_releases, ops, signer
     @r.get("/remote-app.apk")
     def remote_app(user=Depends(admin)):
         return apk_response(settings.remote_apk)
+
+    @r.get("/mission-planner-addon.cmd")
+    def mission_planner_addon(user=Depends(admin)):
+        """One file that installs the Agrocast add-on into Mission Planner on a laptop (double-click)."""
+        from fastapi.responses import Response
+        name, data = mission_planner_addon_installer()
+        return Response(content=data, media_type="application/octet-stream",
+                        headers={"Content-Disposition": f'attachment; filename="{name}"', "Cache-Control": "no-store"})
 
     @r.get("/devices/{device_id}/setup.exe")
     def device_setup_exe(device_id: int, user=Depends(admin)):

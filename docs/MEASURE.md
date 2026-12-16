@@ -7,9 +7,14 @@ server. On:
 - the ruler measures anything else: **Length / width** = tap two points on the ground,
   **Height** = tap where the object touches the ground, then its top.
 
+- **Nothing to pick:** the drone's height and GPS are used by themselves as soon as they
+  arrive, by either way below (MK15 Datalink on UDP, or on Bluetooth to Mission Planner with
+  the Agrocast add-on). A height typed in the portal is only the fallback for when they don't
+  (camera on a pole or stand, no telemetry, drone still on the ground); the status line says
+  which is used: "m up (drone)" or "m up (typed)".
 - **Locate** = tap where an object touches the ground: how far it is from the drone along the
   ground (horizontal), how far below the drone (vertical) and in a straight line, each with
-  `±`; with "Read from the drone" also its direction, the drone's and the object's
+  `±`; with the drone's own data also its direction, the drone's and the object's
   latitude/longitude (copy, open in Google Maps). Detection boxes show how far away they are;
   the Height ruler also says how far below the drone the top is.
 
@@ -22,7 +27,7 @@ gives where the point is. It needs three things:
 |---|---|
 | Camera's up/down angle | the gimbal's own readout (already reported by the MK15) |
 | Zoom, camera model, view | same readout; field of view per camera in `edge/control_api/measure.py` |
-| Drone height above the ground | typed in the portal, or read from the drone (below) |
+| Drone height above the ground | the drone's own data when it comes (below), else the height typed in the portal |
 
 The ground is taken as flat and level with where the drone's height is counted from.
 
@@ -61,7 +66,7 @@ The ground point is found as above; its distance along the ground is the horizon
 the drone's height the vertical one (flat ground), and the two make the straight line.
 
 For latitude/longitude the drone's position message also carries its GPS position and compass
-heading (the remote already reads it for the height, "Read from the drone" only). The camera
+heading (the remote already reads it for the height; a typed height gets no lat/long). The camera
 faces the drone's heading turned by the gimbal's left/right angle: SIYI counts that from the
 drone's nose, a turn to the LEFT as plus (ArduPilot's SIYI driver turns the sign round for the
 same reason), so camera bearing = heading - yaw. The point's own left/right in the picture adds
@@ -76,13 +81,16 @@ the camera clearly to the right of the drone's nose, Locate something you can fi
 Maps. If the point lands on the mirror side (left of the nose), tick "Camera turns the other
 way" under Measure; it is kept per drone.
 
-## Drone height from the drone ("Read from the drone")
+## The drone's own data, way 1: MK15 Datalink on UDP
 
 The MK15 hands the drone's telemetry (MAVLink) to apps on it over UDP `192.168.144.12:19856`,
-the same link QGroundControl's "UDP" connection uses. With that option picked and the switch
-on, the Agrocast Remote app sends one heartbeat a second there (as an onboard computer, system
-250, never as a ground station) and reads the drone's position message; it uses the height
-above take-off. Switch off, or "Typed in here": nothing is opened or sent.
+the same link QGroundControl's "UDP" connection uses. While Measure is on, the Agrocast Remote
+app sends one heartbeat a second there (as an onboard computer, system 250, never as a ground
+station) and reads the drone's position message; it uses the height above take-off. At the
+same time it listens for way 2 (Mission Planner, below): whichever brings data is used. Measure
+off: nothing is opened or sent.
+
+Setup: once per MK15, SIYI TX app > Datalink > Connection = UDP. Nothing per flight.
 
 **Works on Drone 1's MK15 (20 Nov 2026), after SIYI TX app > Datalink > Connection = UDP:**
 height arrived within a second (-3.7 m on the ground: the barometer drifts until the drone is
@@ -90,9 +98,9 @@ armed; it counts from where it took off). Not yet checked in flight, nor with QG
 open at the same time. Before relying on it:
 
 1. On the ground, props off, QGroundControl open and showing the drone.
-2. Portal: Measure on, "Read from the drone".
+2. Portal: Measure on.
 3. QGroundControl must keep showing live telemetry. If it freezes, the link serves one app at
-   a time: switch back to "Typed in here" and don't use this option.
+   a time: switch Measure off and tell Agrocast.
 4. The portal should show "Ready · drone 0.0 m up" or "too low to measure" within a few
    seconds, and the remote's log `[DRONE] telemetry arriving`.
 
@@ -113,18 +121,23 @@ showed "disconnected" too, while SIYI's own FPV app showed the drone's height on
 "Mavlink OSD". So the flight controller's telemetry does reach the MK15; the FPV app doesn't
 need the UDP datalink, this (like QGroundControl) does. With Connection = UDP it works (above).
 
-## Drone data while flying with Mission Planner (Datalink on Bluetooth)
+## The drone's own data, way 2: Datalink on Bluetooth to Mission Planner
 
 Drone 1 flies with the MK15's **Datalink on Bluetooth** to Mission Planner on a laptop, and
 then nothing comes over UDP to this app. The **Agrocast add-on for Mission Planner**
 (`rc/mission_planner/AgrocastDroneShare.cs`) passes the drone's data on instead:
 
-- **Install once:** copy `AgrocastDroneShare.cs` into Mission Planner's `plugins` folder
-  (normally `C:\Program Files (x86)\Mission Planner\plugins`), restart Mission Planner. If
-  Windows asks whether Mission Planner may use the network, click **Allow** (private networks).
-  Ctrl+P in Mission Planner opens its plugin list: "Agrocast drone share" should be there.
+- **Install once:** control room > top bar > **Mission Planner add-on** downloads
+  `AgrocastMissionPlannerAddon.cmd`. Double-click it on the laptop and say Yes to Windows'
+  administrator question. It finds Mission Planner, puts the add-on in its `plugins` folder and
+  lets Mission Planner hear the MK15 through the Windows firewall (inbound UDP 14556, for
+  MissionPlanner.exe only, any network type: phone hotspots are often "public" networks).
+  Restart Mission Planner if it was open; Ctrl+P lists "Agrocast drone share". Running it again
+  replaces both (`central/mission_planner_addon.py` builds it with the current add-on inside).
+  By hand instead: copy `AgrocastDroneShare.cs` into `C:\Program Files (x86)\Mission Planner\plugins`
+  and click Allow when Windows asks about the network.
 - **Each flight:** nothing to do, as long as the laptop and the MK15 are on the **same Wi-Fi**
-  (e.g. the same phone hotspot) and the portal's Measure is on with "Read from the drone".
+  (e.g. the same phone hotspot) and the portal's Measure is on.
 
 How: while Measure asks for the drone's data, the Agrocast Remote app says "AGROCAST-MK15" on
 the Wi-Fi every 2 s (broadcast, UDP 14556). The add-on hears it and sends that MK15 a copy of

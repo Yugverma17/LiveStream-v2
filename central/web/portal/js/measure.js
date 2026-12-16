@@ -45,14 +45,9 @@ function showMeasure(){
   track.classList.toggle('on',on);
   document.getElementById('measure-label').textContent=on?'Measuring objects: on':'Measure objects';
   document.getElementById('measure-body').style.display=on?'block':'none';
-  const fromDrone=m.height_source==='drone';
-  document.getElementById('measure-source').value=fromDrone?'drone':'manual';
-  document.getElementById('measure-height-row').style.display=fromDrone?'none':'flex';
-  document.getElementById('measure-drone-note').style.display=fromDrone?'block':'none';
-  // the drone's own GPS position (comes with its height): where located points are worked out from
-  const gps=document.getElementById('measure-gps');
+  // the drone's own data is used whenever it comes (UDP datalink or the Mission Planner add-on);
+  // the typed height is only the fallback. Its GPS: where located points are worked out from
   const p=m.drone_position;
-  gps.style.display=fromDrone?'block':'none';
   document.getElementById('measure-gps-text').textContent=!p?'Drone GPS: no position yet'
     :`Drone GPS: ${fmtLatLon(p.lat,p.lon)}`+(p.heading!=null?` · nose ${fmtBearing(p.heading)}`:' · no compass heading');
   document.getElementById('measure-yaw-flip').checked=!!m.yaw_flipped;
@@ -63,7 +58,8 @@ function showMeasure(){
     const u=m.using||{};
     const down=-Number(u.pitch);                 // the gimbal's pitch: negative looks down
     const aim=down>=0?`${down.toFixed(0)}° down`:`${(-down).toFixed(0)}° UP`;
-    st.textContent=`Ready · camera ${Number(u.height)<10?Number(u.height).toFixed(2):Number(u.height).toFixed(1)} m up · camera ${aim} · zoom ${Number(u.zoom).toFixed(1)}x`;
+    const from=u.height_from==='drone'?' (drone)':' (typed)';
+    st.textContent=`Ready · camera ${Number(u.height)<10?Number(u.height).toFixed(2):Number(u.height).toFixed(1)} m up${from} · camera ${aim} · zoom ${Number(u.zoom).toFixed(1)}x`;
     st.style.color='var(--g4)';
     // looking level or up, only the bottom of the picture (if anything) reaches the ground: say so,
     // or objects just get no size and it looks broken
@@ -105,7 +101,6 @@ function fmtBearing(b){b=Number(b);if(!Number.isFinite(b))return '';
   return ['N','NE','E','SE','S','SW','W','NW'][Math.floor(((b%360)+360+22.5)%360/45)]+' '+b.toFixed(0)+'°';}
 function onYawFlip(v){setMeasure({yaw_flipped:!!v});}
 function toggleMeasure(){setMeasure({on:!measureOn(selectedCamId)});}
-function onMeasureSource(v){setMeasure({height_source:v==='drone'?'drone':'manual'});}
 function onMeasureHeight(v){
   const h=parseFloat(v);
   if(!Number.isFinite(h)||h<0.1||h>500){alert('Camera height: 0.1 to 500 m');return;}

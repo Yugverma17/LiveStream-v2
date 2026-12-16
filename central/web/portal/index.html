@@ -295,16 +295,11 @@
           <span class="theme-label" id="measure-label">Measure objects</span>
         </div>
         <div id="measure-body" style="display:none">
-          <div style="font-size:10px;color:var(--dim);margin:10px 0 4px;">Camera height above the ground (on the ground: measure it with a tape)</div>
-          <select class="cam-selector" id="measure-source" onchange="onMeasureSource(this.value)" style="margin-bottom:6px;">
-            <option value="manual">Typed in here</option>
-            <option value="drone">Read from the drone (try on the ground first)</option>
-          </select>
+          <div style="font-size:10px;color:var(--dim);margin:10px 0 4px;line-height:1.4;">The drone's height and GPS are used by themselves when they come. Only if they don't (camera on a pole or stand, no telemetry): type the camera's height</div>
           <div id="measure-height-row" style="display:flex;gap:6px;align-items:center;">
             <input class="field-input" type="number" id="measure-height" min="0.1" max="500" step="0.01" placeholder="e.g. 0.25 or 60" onchange="onMeasureHeight(this.value)" style="flex:1;">
             <span style="font-size:12px;color:var(--dim);">m</span>
           </div>
-          <div id="measure-drone-note" style="display:none;font-size:10px;color:var(--amber,#f5a623);line-height:1.4;">Two ways: SIYI TX app &gt; Datalink = UDP on the MK15, or, when the Datalink stays on Bluetooth to Mission Planner, the Agrocast add-on in Mission Planner (installed once) with the laptop on the same Wi-Fi as the MK15. Height counts from where the drone took off; lat/long need a GPS fix (outdoors).</div>
           <div style="font-size:11px;margin-top:8px;font-family:'JetBrains Mono',monospace;line-height:1.4;" id="measure-status"></div>
           <div style="display:flex;gap:6px;margin-top:8px;" id="measure-tools">
             <button class="gimbal-zoom-btn" style="flex:1" data-ruler="ground" onclick="startRuler('ground')">Length / width</button>
@@ -315,7 +310,7 @@
           <div style="font-size:12px;margin-top:4px;font-family:'JetBrains Mono',monospace;color:var(--g4);" id="measure-last"></div>
           <!-- Locate: distances from the drone and lat/long of one tapped ground point -->
           <div style="font-size:11px;margin-top:4px;font-family:'JetBrains Mono',monospace;color:var(--g4);line-height:1.5;" id="measure-locate"></div>
-          <div id="measure-gps" style="display:none;font-size:10px;color:var(--dim);margin-top:6px;line-height:1.4;">
+          <div id="measure-gps" style="font-size:10px;color:var(--dim);margin-top:6px;line-height:1.4;">
             <div id="measure-gps-text" style="font-family:'JetBrains Mono',monospace;"></div>
             <label style="display:flex;gap:6px;align-items:center;margin-top:2px;cursor:pointer;">
               <input type="checkbox" id="measure-yaw-flip" onchange="onYawFlip(this.checked)">

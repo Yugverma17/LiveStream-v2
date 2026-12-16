@@ -1,9 +1,11 @@
 """Measuring objects: the portal's on/off switch and its settings, the ruler, and the sizes
 put on detection boxes. The sums are in measure.py; this gathers what they need.
 
-Off (the default) nothing is measured and the remote is not asked for the drone's height.
-The height above the ground comes from the portal ("manual": typed in) or from the drone's
-own telemetry, read by the remote ("drone": only asked for while measuring is on).
+Off (the default) nothing is measured and the remote is not asked for the drone's data.
+On, the remote reads the drone's telemetry (its own UDP datalink, or Mission Planner's add-on
+when the datalink is on Bluetooth) and the drone's height and GPS are used as soon as they
+arrive; nothing to pick. A height typed in the portal is only the fallback, for when no drone
+data comes (a camera on a pole or a stand, a drone without telemetry, or still on the ground).
 """
 
 import math
@@ -14,7 +16,6 @@ from fastapi import APIRouter, Depends
 from .. import measure
 from ..deps import DEFAULT_CAM, cam_of, error, json_body
 
-HEIGHT_SOURCES = ("manual", "drone")
 MIN_HEIGHT_M, MAX_HEIGHT_M = 0.1, 500.0      # typed in: the CAMERA's height (0.1: drone on the floor)
 MIN_DRONE_M = 2.0                           # from the drone: lower than this it is on the ground
 STALE_S = 5.0                               # camera angle / drone height older than this: not used
@@ -25,17 +26,15 @@ PROBLEM_MAX = 400                           # the remote's "why no height" (with
 
 
 def settings_of(config):
-    """The measuring settings in a camera's config, with defaults."""
+    """The measuring settings in a camera's config, with defaults. (An older "height_source"
+    saved there is ignored: the drone's own data is always used when it comes.)"""
     m = (config or {}).get("measure") or {}
-    source = m.get("height_source") if m.get("height_source") in HEIGHT_SOURCES else "manual"
-    return {"on": bool(m.get("on")), "height_source": source, "height": m.get("height"),
-            "yaw_flipped": bool(m.get("yaw_flipped"))}
+    return {"on": bool(m.get("on")), "height": m.get("height"), "yaw_flipped": bool(m.get("yaw_flipped"))}
 
 
 def wants_telemetry(config):
-    """True while the remote should read the drone's height from its telemetry."""
-    s = settings_of(config)
-    return s["on"] and s["height_source"] == "drone"
+    """True while the remote should read the drone's data: whenever measuring is on."""
+    return settings_of(config)["on"]
 
 
 class Measurer:
@@ -116,19 +115,24 @@ class Measurer:
         if hfov is None:
             return None, "ZT6: press Main or Thermal (Gimbal tab, Thermal camera) so the view is known", {}
         zoom = 1.0 if picture == "thermal" else float(st.get("zoom") or 1.0)
-        height = s["height"] if s["height_source"] == "manual" else self.drone_height(st, now)
-        if height is None:
-            if s["height_source"] == "manual":
-                return None, "Type the drone's height above the ground", {}
+        # the drone's own height when it comes (and is flying), else the typed one
+        flown = self.drone_height(st, now)
+        if flown is not None and flown >= MIN_DRONE_M:
+            height, source = flown, "drone"
+        elif s["height"] is not None:
+            height, source = s["height"], "typed"
+        elif flown is not None:
+            return None, (f"The drone is on the ground (under {MIN_DRONE_M:g} m): measuring starts once it "
+                          f"flies, or type the camera's height"), {}
+        else:
             why = self.drone_problem(st, now)       # what the remote sees on the drone's link
-            return None, "No height from the drone yet" + (f": {why}" if why else ""), {}
-        if s["height_source"] == "drone" and height < MIN_DRONE_M:
-            return None, f"The drone is too low to measure (under {MIN_DRONE_M:g} m)", {}
+            return None, ("No height from the drone yet" + (f": {why}" if why else "") +
+                          ". Or type the camera's height"), {}
         w, h = frame or (1920, 1080)
         k, n = self.factor(cam, model, picture, zoom) if calibrated else (1.0, 0)
         using = {"height": round(float(height), 2), "pitch": st["pitch"], "zoom": zoom, "model": model,
-                 "view": picture, "lens": {"factor": round(k, 4), "from": n}}
-        err = measure.HEIGHT_ERR_M if s["height_source"] == "drone" else measure.typed_height_err(height)
+                 "view": picture, "lens": {"factor": round(k, 4), "from": n}, "height_from": source}
+        err = measure.HEIGHT_ERR_M if source == "drone" else measure.typed_height_err(height)
         fov_err = measure.FOV_ERR_CALIBRATED if n >= 2 else measure.FOV_ERR
         return measure.View(height, st["pitch"], hfov * k, zoom, w, h, err, fov_err), None, using
 
@@ -166,10 +170,6 @@ def build(store, live, measurer):
         s = measurer.settings(cam)
         if "on" in data:
             s["on"] = bool(data["on"])
-        if "height_source" in data:
-            if data["height_source"] not in HEIGHT_SOURCES:
-                error(400, f"height_source: {', '.join(HEIGHT_SOURCES)}")
-            s["height_source"] = data["height_source"]
         if "height" in data:
             height = _number(data["height"])
             if height is None or not MIN_HEIGHT_M <= height <= MAX_HEIGHT_M:
@@ -219,13 +219,15 @@ def build(store, live, measurer):
             return {"ok": False, "reason": reason}
         with live.lock:
             st = dict(live.gimbal_status.get(cam) or {})
-        drone = measurer.drone_position(st, now) if measurer.settings(cam)["height_source"] == "drone" else None
+        # the GPS position only goes with the drone's own height: a typed height means the
+        # camera isn't where the drone's GPS says (or the drone isn't flying)
+        drone = measurer.drone_position(st, now) if using["height_from"] == "drone" else None
         got = measure.locate(view, point, drone, _number(st.get("yaw")), measurer.settings(cam)["yaw_flipped"])
         if got is None:
             return {"ok": False, "reason": _why_not(view, "ground", point, point)}
         out = {"ok": True, "using": using, **got, "drone": drone}
         if "lat" not in got:
-            out["no_position"] = _why_no_position(measurer.settings(cam), drone, st)
+            out["no_position"] = _why_no_position(using["height_from"], drone, st)
         else:
             out["compass"] = measure.compass(got["bearing"])
         return out
@@ -294,10 +296,11 @@ def _why_not(view, kind, a, b):
     return ground_first
 
 
-def _why_no_position(settings, drone, status):
+def _why_no_position(height_from, drone, status):
     """Why a located point has no latitude/longitude, in words that say what to do."""
-    if settings["height_source"] != "drone":
-        return "For latitude/longitude pick 'Read from the drone' (the drone's GPS comes with its height)"
+    if height_from != "drone":
+        return ("Latitude/longitude needs the drone's own data (its GPS comes with its height); measuring "
+                "with the typed height until it arrives")
     if drone is None:
         return "No GPS position from the drone yet (no fix, or the remote isn't reading it)"
     if drone.get("heading") is None:

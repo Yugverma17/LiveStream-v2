@@ -397,8 +397,8 @@ def test_measure_switch_sizes_on_boxes_and_the_ruler(central):
     assert "overlay.classList.toggle('ruler',!!rulerKind)" in js
     assert ".detect-overlay.ruler .detect-box{pointer-events:none;}" in css
     assert "measureInterval=setInterval(fetchMeasure,2000)" in js
-    # the drone's own height is an explicit pick, with its warning
-    assert '<option value="manual">Typed in here</option>' in page and 'id="measure-drone-note"' in page
+    # no height-source choice: the drone's data is used by itself, the typed height is the fallback
+    assert 'id="measure-source"' not in page and 'id="measure-height"' in page and "(drone)" in js
     measure = central.http.get("/portal/js/measure.js").text
     assert "?." not in measure and "??" not in measure                  # the MK15's old browser
 
